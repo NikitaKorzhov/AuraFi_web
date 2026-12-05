@@ -28,8 +28,8 @@
                 {% for t in transactions %}
                     <tr>
                         <td>{{ t.date }}</td>
-                        <td>{{ t.category }}</td>
-                        <td>{{ t.type }}</td>
+                        <td>{{ t.category|default:"Uncategorized" }}</td>
+                        <td><span class="badge badge-{{ t.transaction_type }}">{{ t.get_transaction_type_display }}</span></td>
                         <td>{{ t.amount|floatformat:2|intcomma }} UAH</td>
                         <td>{{ t.description }}</td>
                     </tr>
