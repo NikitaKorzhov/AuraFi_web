@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% load humanize %}
+
+{% block subnav %}{% include "transactions/_subnav.html" %}{% endblock %}
+
+{% block content %}
+    <p class="alert alert-warning">
+        Delete the {{ transaction.get_transaction_type_display|lower }} of
+        <strong>{{ transaction.amount|floatformat:2|intcomma }} UAH</strong>
+        from {{ transaction.date }}? This can't be undone.
+    </p>
+
+    <div class="form-actions">
+        <form method="post">
+            {% csrf_token %}
+            <button type="submit" class="button danger">Yes, delete</button>
+        </form>
+        <a href="{% url 'transactions:transaction_detail' transaction.id %}" class="button secondary">Cancel</a>
+    </div>
+{% endblock %}
