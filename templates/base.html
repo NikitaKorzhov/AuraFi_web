@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ title }} — {{ project_name }}</title>
+    <title>{{ title|default:"AuraFi" }} — {{ project_name|default:"AuraFi" }}</title>
     {% load static %}
     <script>
         /* Must run before first paint to avoid a light->dark flash; kept
@@ -29,13 +29,19 @@
             </nav>
             <div class="navbar-right">
                 {% if user.is_authenticated %}
-                    <span class="muted">{{ user.username }}</span>
+                    <span class="greeting">Hello, {{ user.username }}!</span>
+                    <a href="{% url 'core:profile' %}" class="nav-link{% if request.resolver_match.url_name == 'profile' %} active{% endif %}">Profile</a>
                     <form method="post" action="{% url 'logout' %}" style="display:inline;">
                         {% csrf_token %}
                         <button type="submit" class="button secondary">Log out</button>
                     </form>
-                {% elif request.resolver_match.url_name != 'login' %}
-                    <a href="{% url 'login' %}?next={{ request.path }}" class="button">Log in</a>
+                {% else %}
+                    {% if request.resolver_match.url_name != 'register' %}
+                        <a href="{% url 'core:register' %}" class="nav-link">Register</a>
+                    {% endif %}
+                    {% if request.resolver_match.url_name != 'login' %}
+                        <a href="{% url 'login' %}?next={{ request.path }}" class="button">Log in</a>
+                    {% endif %}
                 {% endif %}
                 <button id="theme-toggle" type="button" aria-label="Toggle theme">🌙 Dark mode</button>
             </div>
@@ -43,7 +49,7 @@
     </header>
 
     <main>
-        <h1>{{ title }}</h1>
+        <h1>{{ title|default:"AuraFi" }}</h1>
         {% block subnav %}{% endblock %}
         {% if messages %}
             <ul class="messages">

@@ -3,6 +3,7 @@ from datetime import date
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
 from django.db.models import Sum
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -57,7 +58,7 @@ def transactions_list(request):
     transactions, type_filter, search = _filtered_transactions(request)
 
     context = {
-        "title": "Transactions",
+        "title": "My Transactions",
         "transactions": transactions,
         "type_filter": type_filter,
         "search": search,
@@ -95,10 +96,13 @@ def transaction_bulk_recategorize(request):
     any transaction whose type doesn't match the chosen category, since a
     transaction's category must always match its income/expense type."""
     if request.method == "POST":
-        transaction_ids = request.POST.getlist("transaction_ids")
-        category = get_object_or_404(Category, id=request.POST.get("category"))
+        category_id = request.POST.get("category", "")
+        transaction_ids = [tid for tid in request.POST.getlist("transaction_ids") if tid.isdigit()]
+        category = Category.objects.filter(id=category_id).first() if category_id.isdigit() else None
 
-        if not transaction_ids:
+        if not category:
+            messages.error(request, "Pick a valid category.")
+        elif not transaction_ids:
             messages.warning(request, "No transactions were selected.")
         else:
             updated = Transaction.objects.filter(
@@ -163,7 +167,9 @@ def transaction_create(request):
 
 @login_required
 def transaction_update(request, transaction_id):
-    transaction = get_object_or_404(Transaction, id=transaction_id, user=request.user)
+    transaction = get_object_or_404(Transaction, id=transaction_id)
+    if transaction.user != request.user:
+        raise PermissionDenied("You can only edit your own transactions.")
     form = TransactionForm(request.POST or None, instance=transaction)
 
     if request.method == "POST" and form.is_valid():
@@ -183,7 +189,9 @@ def transaction_update(request, transaction_id):
 
 @login_required
 def transaction_delete(request, transaction_id):
-    transaction = get_object_or_404(Transaction, id=transaction_id, user=request.user)
+    transaction = get_object_or_404(Transaction, id=transaction_id)
+    if transaction.user != request.user:
+        raise PermissionDenied("You can only delete your own transactions.")
 
     if request.method == "POST":
         transaction.delete()
@@ -346,7 +354,10 @@ def monthly_report(request, month):
     if not 1 <= month <= 12:
         return render(request, "transactions/report.html", {"title": "Invalid month"}, status=404)
 
-    year = int(request.GET.get("year", date.today().year))
+    try:
+        year = int(request.GET.get("year", date.today().year))
+    except ValueError:
+        year = date.today().year
     stats = Transaction.get_monthly_stats(request.user, month, year)
     monthly = Transaction.objects.filter(
         user=request.user, date__month=month, date__year=year

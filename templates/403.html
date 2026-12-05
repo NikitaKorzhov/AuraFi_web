@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+
+{% block subnav %}{% endblock %}
+
+{% block content %}
+    <p class="alert alert-error" style="margin: 0;">
+        Access denied{% if exception %}: {{ exception }}{% endif %}
+    </p>
+    <p class="muted" style="margin-top: 1rem;">
+        You can only edit or delete your own records.
+    </p>
+    <a href="{% url 'transactions:transactions_list' %}" class="button secondary">Back to transactions</a>
+{% endblock %}

@@ -1,4 +1,5 @@
-"""Homework 42 — Django Admin: users, groups, permissions and demo data.
+"""Homework 42 (Django Admin: users, groups, permissions) + Homework 43
+(auth: a non-staff account pair with no admin access) demo data.
 
 Idempotent: safe to run more than once (uses get_or_create throughout).
 
@@ -16,12 +17,22 @@ MANAGED_MODELS = [Category, Transaction, Budget, Account]
 
 
 class Command(BaseCommand):
-    help = "Seed Homework 42 demo data: superuser, two staff users, two groups with permissions, and sample records."
+    help = (
+        "Seed Homework 42 + 43 demo data: superuser, two staff users, two groups with "
+        "permissions, two non-staff regular users, and sample records."
+    )
 
     def handle(self, *args, **options):
         admin_user = self._create_user("admin", "admin12345", is_staff=True, is_superuser=True)
         manager_user = self._create_user("manager", "manager12345", is_staff=True)
         editor_user = self._create_user("editor", "editor12345", is_staff=True)
+
+        # Homework 43, task 9: two *regular* users, confirmed to have no
+        # admin access (is_staff=False) — distinct from manager/editor
+        # above, which are deliberately staff for the Homework 42 permission
+        # groups demo.
+        self._create_user("devtester", "devtester123")
+        self._create_user("devtester2", "devtester2pass")
 
         managers_group = self._create_group("Managers", actions=["add", "change", "delete", "view"])
         editors_group = self._create_group("Editors", actions=["add", "change", "view"])
@@ -32,8 +43,10 @@ class Command(BaseCommand):
         self._seed_transactions_and_budgets(manager_user, editor_user)
 
         self.stdout.write(self.style.SUCCESS(
-            "Done. Users: admin/admin12345 (superuser), manager/manager12345 (Managers group), "
-            "editor/editor12345 (Editors group, no delete). Log in at /admin/."
+            "Done. Admin/groups (Homework 42): admin/admin12345 (superuser), "
+            "manager/manager12345 (Managers), editor/editor12345 (Editors, no delete) — all log in at /admin/. "
+            "Regular users (Homework 43): devtester/devtester123, devtester2/devtester2pass — "
+            "no admin access, log in at /accounts/login/."
         ))
 
     def _create_user(self, username, password, is_staff=False, is_superuser=False):

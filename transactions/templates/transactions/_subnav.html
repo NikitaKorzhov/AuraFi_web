@@ -1,6 +1,6 @@
 <nav class="subnav">
     <a href="{% url 'transactions:home' %}" class="{% if request.resolver_match.url_name == 'home' %}active{% endif %}">Overview</a>
-    <a href="{% url 'transactions:transactions_list' %}" class="{% if request.resolver_match.url_name == 'transactions_list' %}active{% endif %}">All transactions</a>
+    <a href="{% url 'transactions:transactions_list' %}" class="{% if request.resolver_match.url_name == 'transactions_list' %}active{% endif %}">My transactions</a>
     <a href="{% url 'transactions:income_list' %}" class="{% if request.resolver_match.url_name == 'income_list' %}active{% endif %}">Income</a>
     <a href="{% url 'transactions:expense_list' %}" class="{% if request.resolver_match.url_name == 'expense_list' %}active{% endif %}">Expenses</a>
     <a href="{% url 'transactions:budgets_list' %}" class="{% if request.resolver_match.url_name == 'budgets_list' %}active{% endif %}">Budgets</a>
