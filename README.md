@@ -17,7 +17,7 @@ the Django-models lesson, this project will define its own Expense Tracker
 schema (users/categories/transactions/budgets) — the same domain as AuraFi,
 modeled fresh through Django ORM, with its own database.
 
-## Current state — Homework 37 + Homework 38 (all levels) + Homework 39 + Homework 40
+## Current state — Homework 37 + Homework 38 (all levels) + Homework 39 + Homework 40 + Homework 41 + Homework 42 + Homework 43
 
 Homework 37 added the `core` app (two static pages):
 
@@ -183,18 +183,69 @@ pip install -r requirements.txt
 
 ## Run
 
+One command (creates the venv if needed, installs dependencies, migrates,
+runs the dev server in the foreground):
+
+```bash
+./run.sh
+```
+
+Or manually:
+
 ```bash
 python manage.py migrate
-python manage.py createsuperuser   # once, to use /admin/
+python manage.py seed_demo_data    # once — see "Admin accounts" below
 python manage.py runserver
 ```
 
-Then open:
-- http://127.0.0.1:8000/admin/ — admin site (manage Categories, Transactions, Budgets, Accounts)
-- http://127.0.0.1:8000/ — home page
-- http://127.0.0.1:8000/about/ — about page
-- http://127.0.0.1:8000/app/ — expense tracker home
-- http://127.0.0.1:8000/app/transactions/ — all transactions
+### Test accounts (Homework 41 + Homework 43 — login, register, profile)
+
+Every `/app/...` page requires being logged in (personal finance data).
+`seed_demo_data` creates two plain accounts with **no admin access** —
+exactly the "two regular users" Homework 43 asks for, confirmed by logging
+into `/admin/` and getting bounced back to the admin login screen:
+
+| Username     | Password         |
+|---------------|------------------|
+| `devtester`   | `devtester123`   |
+| `devtester2`  | `devtester2pass` |
+
+Log in at http://127.0.0.1:8000/accounts/login/, or create your own account
+at http://127.0.0.1:8000/register/ (redirects to the login page on success).
+Once logged in: a "Hello, `<username>`!" greeting and a **Profile** link
+(`/profile/` — username, email, join date) appear in the top-right nav,
+replaced by **Register**/**Log in** when logged out. "Log out" is the
+button next to the greeting.
+
+Editing or deleting a transaction that isn't yours returns a real
+**403 Forbidden** ("Access denied") — try it by opening another user's
+transaction's edit URL directly.
+
+### Admin accounts (Homework 42 — users, groups, permissions)
+
+`python manage.py seed_demo_data` creates three staff/admin accounts, two
+permission groups, and ~12 transactions + 6 budgets so the admin site has
+real data and real permission differences to click through:
+
+| Username | Password      | Role                                             |
+|----------|---------------|---------------------------------------------------|
+| `admin`  | `admin12345`  | Superuser — full access to everything              |
+| `manager`| `manager12345`| **Managers** group — view/add/change/delete        |
+| `editor` | `editor12345` | **Editors** group — view/add/change, **no delete**  |
+
+Log in at http://127.0.0.1:8000/admin/ with any of the three. As `editor`,
+the "Delete selected" action and per-object delete button are gone from
+Categories, Transactions, Budgets and Accounts — try it side-by-side with
+`manager` to see the difference. The command is idempotent (safe to re-run;
+it won't duplicate users or records).
+
+Then open (after logging in):
+- http://127.0.0.1:8000/admin/ — admin site (superuser or staff-in-a-group; manage Categories, Transactions, Budgets, Accounts)
+- http://127.0.0.1:8000/ — home page (public, no login needed)
+- http://127.0.0.1:8000/about/ — about page (public)
+- http://127.0.0.1:8000/app/ — expense tracker dashboard
+- http://127.0.0.1:8000/app/transactions/ — all transactions (create/edit/delete)
+- http://127.0.0.1:8000/app/categories/ — income/expense categories (create/edit/delete)
 - http://127.0.0.1:8000/app/income/ — income only
 - http://127.0.0.1:8000/app/expenses/ — expenses only
 - http://127.0.0.1:8000/app/budgets/ — budgets

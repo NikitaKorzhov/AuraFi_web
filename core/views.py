@@ -1,4 +1,8 @@
-from django.shortcuts import render
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.shortcuts import redirect, render
+
+from .forms import RegisterForm
 
 PROJECT_NAME = "AuraFi"
 
@@ -79,6 +83,37 @@ def about(request):
                 "features can ship on their own schedule without putting the parts "
                 "that already work at risk."
             ),
+            "project_name": PROJECT_NAME,
+        },
+    )
+
+
+def register(request):
+    form = RegisterForm(request.POST or None)
+
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Account created — log in to continue.")
+        return redirect("login")
+
+    return render(
+        request,
+        "registration/register.html",
+        {
+            "title": "Register",
+            "form": form,
+            "project_name": PROJECT_NAME,
+        },
+    )
+
+
+@login_required
+def profile(request):
+    return render(
+        request,
+        "core/profile.html",
+        {
+            "title": "Profile",
             "project_name": PROJECT_NAME,
         },
     )
