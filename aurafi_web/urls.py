@@ -18,6 +18,10 @@ from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
 
+admin.site.site_header = "AuraFi Administration"
+admin.site.site_title = "AuraFi Admin"
+admin.site.index_title = "Manage categories, transactions, budgets and accounts"
+
 urlpatterns = [
     path('admin/', admin.site.urls),
     # Minimal stopgap so @login_required has somewhere real to send regular
