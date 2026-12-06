@@ -147,6 +147,12 @@ class BudgetForm(forms.ModelForm):
             raise forms.ValidationError("Month must be between 1 and 12")
         return month
 
+    def clean_year(self):
+        year = self.cleaned_data.get("year")
+        if year is not None and not 2000 <= year <= 2100:
+            raise forms.ValidationError("Year must be between 2000 and 2100")
+        return year
+
     def clean(self):
         cleaned_data = super().clean()
         period_type = cleaned_data.get("period_type")
