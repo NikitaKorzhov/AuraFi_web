@@ -15,10 +15,28 @@ Including another URLconf
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 from django.contrib import admin
+from django.contrib.auth import views as auth_views
 from django.urls import include, path
+
+admin.site.site_header = "AuraFi Administration"
+admin.site.site_title = "AuraFi Admin"
+admin.site.index_title = "Manage categories, transactions, budgets and accounts"
 
 urlpatterns = [
     path('admin/', admin.site.urls),
+    # Minimal stopgap so @login_required has somewhere real to send regular
+    # (non-staff) users — lesson 43 will likely replace this with a full
+    # auth flow (registration, password reset, etc.).
+    path(
+        'accounts/login/',
+        auth_views.LoginView.as_view(
+            template_name='registration/login.html',
+            redirect_authenticated_user=True,
+            extra_context={'title': 'Log in', 'project_name': 'AuraFi'},
+        ),
+        name='login',
+    ),
+    path('accounts/logout/', auth_views.LogoutView.as_view(next_page='login'), name='logout'),
     path('', include('core.urls')),
     path('app/', include('transactions.urls')),
 ]

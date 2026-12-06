@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block subnav %}{% endblock %}
+
+{% block content %}
+    <div class="login-wrap">
+        <p class="lead">Log in to see your transactions, budgets and reports.</p>
+
+        {% if form.errors %}
+            <p class="alert alert-error">Incorrect username or password.</p>
+        {% endif %}
+
+        <form method="post" class="txn-form login-form">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ next }}">
+
+            <div class="form-row">
+                {{ form.username.label_tag }}
+                {{ form.username }}
+            </div>
+            <div class="form-row">
+                {{ form.password.label_tag }}
+                {{ form.password }}
+            </div>
+
+            <div class="form-actions">
+                <button type="submit" class="button login-submit">Log in</button>
+            </div>
+        </form>
+    </div>
+{% endblock %}

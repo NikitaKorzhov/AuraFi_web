@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+
+{% block subnav %}{% endblock %}
+
+{% block content %}
+    <div class="login-wrap">
+        <p class="lead">Create an account to start tracking your finances.</p>
+
+        {% if form.non_field_errors %}
+            <p class="alert alert-error">{{ form.non_field_errors|striptags }}</p>
+        {% endif %}
+
+        <form method="post" class="txn-form login-form" novalidate>
+            {% csrf_token %}
+
+            {% for field in form %}
+                <div class="form-row">
+                    {{ field.label_tag }}
+                    {{ field }}
+                    {% if field.help_text %}
+                        <p class="muted" style="font-size: 0.78rem; margin: 0;">{{ field.help_text|safe }}</p>
+                    {% endif %}
+                    {% if field.errors %}
+                        <p class="field-errors">{{ field.errors|striptags }}</p>
+                    {% endif %}
+                </div>
+            {% endfor %}
+
+            <button type="submit" class="button login-submit">Create account</button>
+        </form>
+
+        <p class="muted" style="margin-top: 1rem;">
+            Already have an account? <a href="{% url 'login' %}">Log in</a>.
+        </p>
+    </div>
+{% endblock %}
