@@ -8,7 +8,7 @@ from django.db.models import Sum
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
-from .forms import CategoryForm, TransactionForm
+from .forms import BudgetForm, CategoryForm, TransactionForm
 from .models import Budget, Category, Transaction
 
 PROJECT_NAME = "AuraFi"
@@ -311,18 +311,28 @@ def expense_list(request):
 def budgets_list(request):
     budgets = Budget.objects.filter(user=request.user).select_related("category")
 
+    period_labels = {
+        "monthly": lambda b: f"{b.month}/{b.year}",
+        "yearly": lambda b: str(b.year),
+        "permanent": lambda b: "Permanent",
+    }
+
     budgets_with_stats = []
     for budget in budgets:
         spent = budget.get_spent()
         limit = budget.limit
         percentage = round(min(spent / limit * 100, 100), 1) if limit else 0
         budgets_with_stats.append({
+            "id": budget.id,
             "category": budget.category.name,
+            "period_type": budget.period_type,
+            "period_label": period_labels[budget.period_type](budget),
             "limit": limit,
             "spent": spent,
             "remaining": budget.get_remaining(),
             "percentage": percentage,
             "over_limit": budget.is_exceeded(),
+            "deferred": budget.is_deferred(),
         })
 
     context = {
@@ -331,6 +341,64 @@ def budgets_list(request):
         "project_name": PROJECT_NAME,
     }
     return render(request, "transactions/budgets_list.html", context)
+
+
+@login_required
+def budget_create(request):
+    form = BudgetForm(request.POST or None, instance=Budget(user=request.user))
+
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Budget created.")
+        return redirect("transactions:budgets_list")
+
+    context = {
+        "title": "New budget",
+        "form": form,
+        "project_name": PROJECT_NAME,
+    }
+    return render(request, "transactions/budget_form.html", context)
+
+
+@login_required
+def budget_update(request, budget_id):
+    budget = get_object_or_404(Budget, id=budget_id)
+    if budget.user != request.user:
+        raise PermissionDenied("You can only edit your own budgets.")
+
+    form = BudgetForm(request.POST or None, instance=budget)
+
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Budget updated.")
+        return redirect("transactions:budgets_list")
+
+    context = {
+        "title": "Edit budget",
+        "form": form,
+        "budget": budget,
+        "project_name": PROJECT_NAME,
+    }
+    return render(request, "transactions/budget_form.html", context)
+
+
+@login_required
+def budget_delete(request, budget_id):
+    budget = get_object_or_404(Budget, id=budget_id)
+    if budget.user != request.user:
+        raise PermissionDenied("You can only delete your own budgets.")
+
+    if request.method == "POST":
+        budget.delete()
+        messages.success(request, "Budget deleted.")
+        return redirect("transactions:budgets_list")
+
+    context = {
+        "title": "Delete budget",
+        "budget": budget,
+        "project_name": PROJECT_NAME,
+    }
+    return render(request, "transactions/budget_confirm_delete.html", context)
 
 
 @login_required

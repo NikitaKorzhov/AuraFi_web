@@ -28,9 +28,9 @@ class TransactionAdmin(admin.ModelAdmin):
 
 @admin.register(Budget)
 class BudgetAdmin(admin.ModelAdmin):
-    list_display = ["user", "category", "month", "year", "limit", "spent"]
+    list_display = ["user", "category", "period_type", "month", "year", "limit", "spent"]
     search_fields = ["user__username", "category__name"]
-    list_filter = ["year", "month"]
+    list_filter = ["period_type", "year", "month"]
     ordering = ["-year", "-month"]
 
     def spent(self, obj):

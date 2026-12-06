@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block subnav %}{% include "transactions/_subnav.html" %}{% endblock %}
+
+{% block content %}
+    <form method="post" class="txn-form" novalidate>
+        {% csrf_token %}
+
+        {% if form.non_field_errors %}
+            <p class="field-errors">{{ form.non_field_errors|striptags }}</p>
+        {% endif %}
+
+        {% for field in form %}
+            <div class="form-row" id="row-{{ field.name }}">
+                {{ field.label_tag }}
+                {{ field }}
+                {% if field.errors %}
+                    <p class="field-errors">{{ field.errors|striptags }}</p>
+                {% endif %}
+            </div>
+        {% endfor %}
+
+        <div class="form-actions">
+            <button type="submit" class="button">Save</button>
+            <a href="{% url 'transactions:budgets_list' %}" class="button secondary">Cancel</a>
+        </div>
+    </form>
+
+    {% if not form.fields.category.queryset %}
+        <p class="muted" style="margin-top: 1rem;">
+            No expense categories yet — <a href="{% url 'transactions:category_create' %}">create one</a> first.
+        </p>
+    {% endif %}
+
+    <script>
+        (function () {
+            var periodSelect = document.getElementById("id_period_type");
+            var monthRow = document.getElementById("row-month");
+            var yearRow = document.getElementById("row-year");
+            if (!periodSelect || !monthRow || !yearRow) return;
+
+            function toggleRows() {
+                var period = periodSelect.value;
+                monthRow.hidden = period !== "monthly";
+                yearRow.hidden = period === "permanent";
+            }
+
+            periodSelect.addEventListener("change", toggleRows);
+            toggleRows();
+        })();
+    </script>
+{% endblock %}
