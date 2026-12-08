@@ -1158,3 +1158,63 @@ class TrustedBankViewTests(TestCase):
     def test_deleting_a_nonexistent_bank_returns_404(self):
         response = self.client.post(reverse("transactions:trusted_bank_delete", args=[999999]))
         self.assertEqual(response.status_code, 404)
+
+
+class TrustedBankAPITests(TestCase):
+    """GET /api/banks/ (TrustedBankListAPIView) — what the phone fetches
+    after login to know which installed apps to monitor. Read-only and
+    global: unlike /api/pushes/, this is NOT scoped to request.user."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+        self.token = Token.objects.create(user=self.user)
+        self.banks_url = reverse("trusted-bank-list")
+
+    @staticmethod
+    def _auth(token):
+        return {"HTTP_AUTHORIZATION": f"Token {token.key}"}
+
+    def test_get_without_a_token_is_rejected(self):
+        response = self.client.get(self.banks_url)
+        self.assertEqual(response.status_code, 401)
+
+    def test_empty_list_when_no_banks(self):
+        response = self.client.get(self.banks_url, **self._auth(self.token))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [])
+
+    def test_lists_banks_with_expected_fields(self):
+        TrustedBank.objects.create(name="PrivatBank", app_package="com.privatbank24")
+
+        data = self.client.get(self.banks_url, **self._auth(self.token)).json()
+
+        self.assertEqual(len(data), 1)
+        self.assertEqual(set(data[0].keys()), {"id", "name", "app_package"})
+        self.assertEqual(data[0]["name"], "PrivatBank")
+        self.assertEqual(data[0]["app_package"], "com.privatbank24")
+
+    def test_list_is_the_same_for_every_authenticated_user(self):
+        """Global catalog, not scoped to request.user — unlike BankPush."""
+        TrustedBank.objects.create(name="PrivatBank", app_package="com.privatbank24")
+        other_token = Token.objects.create(user=self.other_user)
+
+        alice_data = self.client.get(self.banks_url, **self._auth(self.token)).json()
+        bob_data = self.client.get(self.banks_url, **self._auth(other_token)).json()
+
+        self.assertEqual(alice_data, bob_data)
+
+    def test_list_reflects_changes_made_through_the_web_crud(self):
+        bank = TrustedBank.objects.create(name="PrivatBank", app_package="com.privatbank24")
+
+        before = self.client.get(self.banks_url, **self._auth(self.token)).json()
+        self.assertEqual(len(before), 1)
+
+        bank.delete()
+
+        after = self.client.get(self.banks_url, **self._auth(self.token)).json()
+        self.assertEqual(after, [])
+
+    def test_post_is_not_allowed(self):
+        response = self.client.post(self.banks_url, **self._auth(self.token))
+        self.assertEqual(response.status_code, 405)

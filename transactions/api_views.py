@@ -11,8 +11,8 @@ from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
-from .models import BankPush, DevicePing
-from .serializers import BankPushSerializer
+from .models import BankPush, DevicePing, TrustedBank
+from .serializers import BankPushSerializer, TrustedBankSerializer
 
 
 class LoginRateThrottle(AnonRateThrottle):
@@ -95,3 +95,15 @@ class BankPushListCreateAPIView(APIView):
             return Response(BankPushSerializer(existing).data, status=status.HTTP_200_OK)
 
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class TrustedBankListAPIView(APIView):
+    """Read-only for the phone — the list itself is managed in the web UI
+    (commit 7), not through this API."""
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        banks = TrustedBank.objects.all()
+        return Response(TrustedBankSerializer(banks, many=True).data)
