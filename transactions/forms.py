@@ -2,7 +2,7 @@ from datetime import date
 
 from django import forms
 
-from .models import Budget, Category, Transaction
+from .models import Budget, Category, Transaction, TrustedBank
 
 MONTH_CHOICES = [
     (1, "January"), (2, "February"), (3, "March"), (4, "April"),
@@ -190,3 +190,13 @@ class BudgetForm(forms.ModelForm):
                     f"A {period_type} budget for '{category.name}' ({period_label}) already exists."
                 )
         return cleaned_data
+
+
+class TrustedBankForm(forms.ModelForm):
+    class Meta:
+        model = TrustedBank
+        fields = ["name", "app_package"]
+        widgets = {
+            "name": forms.TextInput(attrs={"class": "field", "placeholder": "e.g. PrivatBank", "autofocus": True}),
+            "app_package": forms.TextInput(attrs={"class": "field", "placeholder": "e.g. com.privatbank24"}),
+        }

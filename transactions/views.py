@@ -8,8 +8,8 @@ from django.db.models import Sum
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
-from .forms import BudgetForm, CategoryForm, TransactionForm
-from .models import BankPush, Budget, Category, Transaction
+from .forms import BudgetForm, CategoryForm, TransactionForm, TrustedBankForm
+from .models import BankPush, Budget, Category, Transaction, TrustedBank
 
 PROJECT_NAME = "AuraFi"
 
@@ -561,3 +561,66 @@ def expenses_chart(request):
         "project_name": PROJECT_NAME,
     }
     return render(request, "transactions/expenses_chart.html", context)
+
+
+@login_required
+def trusted_bank_list(request):
+    context = {
+        "title": "Trusted banks",
+        "banks": TrustedBank.objects.all(),
+        "project_name": PROJECT_NAME,
+    }
+    return render(request, "transactions/trusted_bank_list.html", context)
+
+
+@login_required
+def trusted_bank_create(request):
+    form = TrustedBankForm(request.POST or None)
+
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Trusted bank added.")
+        return redirect("transactions:trusted_bank_list")
+
+    context = {
+        "title": "Add trusted bank",
+        "form": form,
+        "project_name": PROJECT_NAME,
+    }
+    return render(request, "transactions/trusted_bank_form.html", context)
+
+
+@login_required
+def trusted_bank_update(request, bank_id):
+    bank = get_object_or_404(TrustedBank, id=bank_id)
+    form = TrustedBankForm(request.POST or None, instance=bank)
+
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Trusted bank updated.")
+        return redirect("transactions:trusted_bank_list")
+
+    context = {
+        "title": "Edit trusted bank",
+        "form": form,
+        "bank": bank,
+        "project_name": PROJECT_NAME,
+    }
+    return render(request, "transactions/trusted_bank_form.html", context)
+
+
+@login_required
+def trusted_bank_delete(request, bank_id):
+    bank = get_object_or_404(TrustedBank, id=bank_id)
+
+    if request.method == "POST":
+        bank.delete()
+        messages.success(request, "Trusted bank deleted.")
+        return redirect("transactions:trusted_bank_list")
+
+    context = {
+        "title": "Delete trusted bank",
+        "bank": bank,
+        "project_name": PROJECT_NAME,
+    }
+    return render(request, "transactions/trusted_bank_confirm_delete.html", context)

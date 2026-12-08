@@ -12,8 +12,8 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
 
-from .forms import BudgetForm
-from .models import BankPush, Budget, Category, DevicePing, Transaction
+from .forms import BudgetForm, TrustedBankForm
+from .models import BankPush, Budget, Category, DevicePing, Transaction, TrustedBank
 
 TODAY = date.today()
 LAST_YEAR = date(TODAY.year - 1, TODAY.month, 1)
@@ -1039,3 +1039,122 @@ class BankPushesDataAPITests(TestCase):
         data = self.client.get(self.data_url).json()["pushes"][0]
 
         self.assertEqual(data["body"], "<script>alert(1)</script>")
+
+
+class TrustedBankFormTests(TestCase):
+    """TrustedBank.app_package is unique=True and fully on the form (no
+    user field to exclude it, unlike BudgetForm's unique_together) — so
+    Django's own ModelForm.validate_unique() should catch a duplicate
+    without any custom clean() code. Pinning that down rather than
+    trusting it by inspection."""
+
+    def setUp(self):
+        TrustedBank.objects.create(name="PrivatBank", app_package="com.privatbank24")
+
+    def test_duplicate_app_package_is_rejected_as_a_form_error(self):
+        form = TrustedBankForm({"name": "Mono", "app_package": "com.privatbank24"})
+        self.assertFalse(form.is_valid())
+        self.assertIn("app_package", form.errors)
+
+    def test_different_app_package_is_accepted(self):
+        form = TrustedBankForm({"name": "Mono", "app_package": "com.monobank"})
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_editing_a_bank_without_changing_its_package_is_not_a_false_duplicate(self):
+        bank = TrustedBank.objects.get(app_package="com.privatbank24")
+        form = TrustedBankForm({"name": "PrivatBank24", "app_package": "com.privatbank24"}, instance=bank)
+        self.assertTrue(form.is_valid(), form.errors)
+
+
+class TrustedBankViewTests(TestCase):
+    """/app/banks/ CRUD — a global catalog (no user field), so any
+    logged-in user sees and can edit the same list, same as Category."""
+
+    def setUp(self):
+        self.client = Client()
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+        self.bank = TrustedBank.objects.create(name="PrivatBank", app_package="com.privatbank24")
+        self.client.login(username="alice", password="pass12345")
+
+    def test_list_requires_login(self):
+        anon_client = Client()
+        response = anon_client.get(reverse("transactions:trusted_bank_list"))
+        self.assertEqual(response.status_code, 302)
+
+    def test_list_shows_banks_regardless_of_who_is_logged_in(self):
+        """Global catalog: bob sees the same list alice does."""
+        self.client.logout()
+        self.client.login(username="bob", password="pass12345")
+
+        response = self.client.get(reverse("transactions:trusted_bank_list"))
+
+        self.assertContains(response, "PrivatBank")
+
+    def test_create_bank(self):
+        response = self.client.post(reverse("transactions:trusted_bank_create"), {
+            "name": "Monobank", "app_package": "com.monobank",
+        })
+        self.assertRedirects(response, reverse("transactions:trusted_bank_list"))
+        self.assertTrue(TrustedBank.objects.filter(app_package="com.monobank").exists())
+
+    def test_create_requires_login(self):
+        anon_client = Client()
+        response = anon_client.get(reverse("transactions:trusted_bank_create"))
+        self.assertEqual(response.status_code, 302)
+
+    def test_create_get_shows_an_empty_form(self):
+        response = self.client.get(reverse("transactions:trusted_bank_create"))
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.context["form"].instance.pk)
+
+    def test_duplicate_app_package_submission_does_not_crash(self):
+        response = self.client.post(reverse("transactions:trusted_bank_create"), {
+            "name": "Fake Privat", "app_package": "com.privatbank24",
+        })
+        self.assertEqual(response.status_code, 200)  # redisplays the form, no 500
+        self.assertEqual(TrustedBank.objects.filter(app_package="com.privatbank24").count(), 1)
+
+    def test_update_bank(self):
+        response = self.client.post(
+            reverse("transactions:trusted_bank_update", args=[self.bank.id]),
+            {"name": "PrivatBank (updated)", "app_package": "com.privatbank24"},
+        )
+        self.assertRedirects(response, reverse("transactions:trusted_bank_list"))
+        self.bank.refresh_from_db()
+        self.assertEqual(self.bank.name, "PrivatBank (updated)")
+
+    def test_edit_shows_a_prefilled_form(self):
+        response = self.client.get(reverse("transactions:trusted_bank_update", args=[self.bank.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["form"].instance.pk, self.bank.pk)
+
+    def test_updating_into_another_banks_package_is_rejected(self):
+        TrustedBank.objects.create(name="Monobank", app_package="com.monobank")
+
+        response = self.client.post(
+            reverse("transactions:trusted_bank_update", args=[self.bank.id]),
+            {"name": "PrivatBank", "app_package": "com.monobank"},
+        )
+
+        self.assertEqual(response.status_code, 200)  # form error, not a crash
+        self.bank.refresh_from_db()
+        self.assertEqual(self.bank.app_package, "com.privatbank24")  # unchanged
+
+    def test_updating_a_nonexistent_bank_returns_404(self):
+        response = self.client.get(reverse("transactions:trusted_bank_update", args=[999999]))
+        self.assertEqual(response.status_code, 404)
+
+    def test_delete_bank(self):
+        response = self.client.post(reverse("transactions:trusted_bank_delete", args=[self.bank.id]))
+        self.assertRedirects(response, reverse("transactions:trusted_bank_list"))
+        self.assertFalse(TrustedBank.objects.filter(id=self.bank.id).exists())
+
+    def test_get_on_delete_page_shows_confirmation_without_deleting(self):
+        response = self.client.get(reverse("transactions:trusted_bank_delete", args=[self.bank.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(TrustedBank.objects.filter(id=self.bank.id).exists())
+
+    def test_deleting_a_nonexistent_bank_returns_404(self):
+        response = self.client.post(reverse("transactions:trusted_bank_delete", args=[999999]))
+        self.assertEqual(response.status_code, 404)

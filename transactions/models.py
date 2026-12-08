@@ -291,3 +291,24 @@ class BankPush(models.Model):
 
     def __str__(self):
         return f"{self.user.username} - {self.app_package or 'unknown'}: {self.title or self.body[:40]}"
+
+
+class TrustedBank(models.Model):
+    """A bank whose push notifications the phone app should capture and
+    forward. A shared catalog, like Category — not scoped to one user."""
+
+    name = models.CharField(max_length=100)
+    app_package = models.CharField(
+        max_length=150,
+        unique=True,
+        help_text="Android package the notification comes from, e.g. com.privatbank24",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Trusted bank"
+        verbose_name_plural = "Trusted banks"
+        ordering = ["name"]
+
+    def __str__(self):
+        return f"{self.name} ({self.app_package})"
