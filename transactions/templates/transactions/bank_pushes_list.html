@@ -6,18 +6,22 @@
 <div class="table-wrap">
     <table id="pushes-table">
         <thead>
-            <tr><th>Received</th><th>App</th><th>Title</th><th>Body</th></tr>
+            <tr><th>Received</th><th>App</th><th>Title</th><th>Body</th><th>Status</th></tr>
         </thead>
         <tbody>
             {% for p in pushes %}
-            <tr class="{% if p.is_stale %}push-stale{% endif %}">
+            <tr class="{% if p.is_stale or p.is_untrusted_source %}push-flagged{% endif %}">
                 <td>{{ p.received_at }}</td>
                 <td>{{ p.app_package|default:"—" }}</td>
                 <td>{{ p.title }}</td>
                 <td>{{ p.body }}</td>
+                <td>
+                    {% if p.is_stale %}<span class="badge badge-stale">Stale ping</span>{% endif %}
+                    {% if p.is_untrusted_source %}<span class="badge badge-untrusted">Unverified source</span>{% endif %}
+                </td>
             </tr>
             {% empty %}
-            <tr><td colspan="4">No pushes received yet.</td></tr>
+            <tr><td colspan="5">No pushes received yet.</td></tr>
             {% endfor %}
         </tbody>
     </table>
@@ -34,13 +38,30 @@
         return td;
     }
 
+    function statusCell(p) {
+        var td = document.createElement("td");
+        if (p.is_stale) {
+            var staleBadge = document.createElement("span");
+            staleBadge.className = "badge badge-stale";
+            staleBadge.textContent = "Stale ping";
+            td.appendChild(staleBadge);
+        }
+        if (p.is_untrusted_source) {
+            var untrustedBadge = document.createElement("span");
+            untrustedBadge.className = "badge badge-untrusted";
+            untrustedBadge.textContent = "Unverified source";
+            td.appendChild(untrustedBadge);
+        }
+        return td;
+    }
+
     function render(pushes) {
         tbody.replaceChildren();
 
         if (!pushes.length) {
             var emptyRow = document.createElement("tr");
             var emptyCell = cell("No pushes received yet.");
-            emptyCell.colSpan = 4;
+            emptyCell.colSpan = 5;
             emptyRow.appendChild(emptyCell);
             tbody.appendChild(emptyRow);
             return;
@@ -48,11 +69,12 @@
 
         pushes.forEach(function (p) {
             var row = document.createElement("tr");
-            if (p.is_stale) row.className = "push-stale";
+            if (p.is_stale || p.is_untrusted_source) row.className = "push-flagged";
             row.appendChild(cell(p.received_at));
             row.appendChild(cell(p.app_package || "—"));
             row.appendChild(cell(p.title));
             row.appendChild(cell(p.body));
+            row.appendChild(statusCell(p));
             tbody.appendChild(row);
         });
     }

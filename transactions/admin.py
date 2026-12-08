@@ -47,8 +47,8 @@ class AccountAdmin(admin.ModelAdmin):
 
 @admin.register(BankPush)
 class BankPushAdmin(admin.ModelAdmin):
-    list_display = ["received_at", "user", "app_package", "title", "is_stale"]
-    list_filter = ["is_stale", "app_package"]
+    list_display = ["received_at", "user", "app_package", "title", "is_stale", "is_untrusted_source"]
+    list_filter = ["is_stale", "is_untrusted_source", "app_package"]
     search_fields = ["user__username", "title", "body", "app_package"]
     ordering = ["-received_at"]
 

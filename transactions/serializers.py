@@ -6,8 +6,11 @@ from .models import BankPush, TrustedBank
 class BankPushSerializer(serializers.ModelSerializer):
     class Meta:
         model = BankPush
-        fields = ["id", "app_package", "title", "body", "idempotency_key", "is_stale", "received_at"]
-        read_only_fields = ["id", "is_stale", "received_at"]
+        fields = [
+            "id", "app_package", "title", "body", "idempotency_key",
+            "is_stale", "is_untrusted_source", "received_at",
+        ]
+        read_only_fields = ["id", "is_stale", "is_untrusted_source", "received_at"]
 
 
 class TrustedBankSerializer(serializers.ModelSerializer):

@@ -55,6 +55,12 @@ def _is_ping_stale(user):
     return timezone.now() - ping.last_ping_at > timeout
 
 
+def _is_untrusted_source(app_package):
+    if not app_package:
+        return True
+    return not TrustedBank.objects.filter(app_package=app_package).exists()
+
+
 class BankPushListCreateAPIView(APIView):
     authentication_classes = [TokenAuthentication]
     permission_classes = [IsAuthenticated]
@@ -84,7 +90,11 @@ class BankPushListCreateAPIView(APIView):
             # BankPush.objects.get(...) below would itself fail with
             # TransactionManagementError instead of returning the clean 200.
             with transaction.atomic():
-                serializer.save(user=request.user, is_stale=_is_ping_stale(request.user))
+                serializer.save(
+                    user=request.user,
+                    is_stale=_is_ping_stale(request.user),
+                    is_untrusted_source=_is_untrusted_source(serializer.validated_data.get("app_package")),
+                )
         except IntegrityError:
             # Safety net for the rare race (two near-simultaneous retries both
             # passed the check above) — the DB-level UniqueConstraint on

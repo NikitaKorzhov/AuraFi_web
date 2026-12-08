@@ -266,6 +266,10 @@ class BankPush(models.Model):
         default=False,
         help_text="True if the phone's ping was overdue when this push arrived",
     )
+    is_untrusted_source = models.BooleanField(
+        default=False,
+        help_text="True if app_package wasn't found in TrustedBank when this push arrived",
+    )
     idempotency_key = models.CharField(
         max_length=128,
         help_text="Client-generated id for this notification event, unchanged on retry "

@@ -58,6 +58,7 @@ def bank_pushes_data(request):
             "title": p.title,
             "body": p.body,
             "is_stale": p.is_stale,
+            "is_untrusted_source": p.is_untrusted_source,
         }
         for p in pushes
     ]

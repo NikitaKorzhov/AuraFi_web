@@ -849,6 +849,55 @@ class BankPushIntakeAPITests(TestCase):
         )
         self.assertFalse(response.json()["is_stale"])
 
+    def test_push_from_an_unknown_app_package_is_flagged_untrusted(self):
+        response = self.client.post(
+            self.pushes_url, self._push_payload(idempotency_key="k1"), **self._auth(self.token),
+        )
+        self.assertTrue(response.json()["is_untrusted_source"])
+
+    def test_push_from_a_trusted_app_package_is_not_flagged_untrusted(self):
+        TrustedBank.objects.create(name="PrivatBank", app_package="com.privatbank24")
+
+        response = self.client.post(
+            self.pushes_url, self._push_payload(idempotency_key="k1"), **self._auth(self.token),
+        )
+        self.assertFalse(response.json()["is_untrusted_source"])
+
+    def test_push_with_no_app_package_is_flagged_untrusted(self):
+        """No app_package to check against TrustedBank at all -> fail
+        closed (untrusted by default), not fail open."""
+        payload = self._push_payload(idempotency_key="k1")
+        del payload["app_package"]
+
+        response = self.client.post(self.pushes_url, payload, **self._auth(self.token))
+
+        self.assertTrue(response.json()["is_untrusted_source"])
+
+    def test_push_can_be_both_stale_and_untrusted_at_once(self):
+        response = self.client.post(
+            self.pushes_url, self._push_payload(idempotency_key="k1"), **self._auth(self.token),
+        )
+        self.assertTrue(response.json()["is_stale"])
+        self.assertTrue(response.json()["is_untrusted_source"])
+
+    def test_adding_a_trusted_bank_later_does_not_retroactively_clear_older_pushes(self):
+        """Only pushes received *after* the bank is registered stop being
+        flagged — matches the same semantics as is_stale (a point-in-time
+        judgment at receipt, not re-evaluated later)."""
+        first = self.client.post(
+            self.pushes_url, self._push_payload(idempotency_key="k1"), **self._auth(self.token),
+        )
+        self.assertTrue(first.json()["is_untrusted_source"])
+
+        TrustedBank.objects.create(name="PrivatBank", app_package="com.privatbank24")
+
+        self.assertTrue(BankPush.objects.get(idempotency_key="k1").is_untrusted_source)
+
+        second = self.client.post(
+            self.pushes_url, self._push_payload(idempotency_key="k2"), **self._auth(self.token),
+        )
+        self.assertFalse(second.json()["is_untrusted_source"])
+
     def test_get_lists_only_the_current_users_pushes(self):
         BankPush.objects.create(user=self.user, body="mine", idempotency_key="k1")
         BankPush.objects.create(user=self.other_user, body="not mine", idempotency_key="k1")
@@ -954,8 +1003,38 @@ class BankPushesPageTests(TestCase):
 
         content = self.client.get(self.pushes_url).content.decode()
 
-        self.assertIn("push-stale", self._row_html(content, "stale one"))
-        self.assertNotIn("push-stale", self._row_html(content, "fresh one"))
+        self.assertIn("push-flagged", self._row_html(content, "stale one"))
+        self.assertNotIn("push-flagged", self._row_html(content, "fresh one"))
+
+    def test_untrusted_source_row_gets_the_highlight_class_and_badge(self):
+        BankPush.objects.create(
+            user=self.user, body="untrusted one", idempotency_key="k1", is_untrusted_source=True,
+        )
+        BankPush.objects.create(
+            user=self.user, body="trusted one", idempotency_key="k2", is_untrusted_source=False,
+        )
+
+        content = self.client.get(self.pushes_url).content.decode()
+        untrusted_row = self._row_html(content, "untrusted one")
+        trusted_row = self._row_html(content, "trusted one")
+
+        self.assertIn("push-flagged", untrusted_row)
+        self.assertIn("Unverified source", untrusted_row)
+        self.assertNotIn("push-flagged", trusted_row)
+        self.assertNotIn("Unverified source", trusted_row)
+
+    def test_row_shows_both_badges_when_both_stale_and_untrusted(self):
+        BankPush.objects.create(
+            user=self.user, body="double flagged", idempotency_key="k1",
+            is_stale=True, is_untrusted_source=True,
+        )
+
+        content = self.client.get(self.pushes_url).content.decode()
+        row = self._row_html(content, "double flagged")
+
+        self.assertIn("push-flagged", row)
+        self.assertIn("Stale ping", row)
+        self.assertIn("Unverified source", row)
 
     def test_push_body_is_escaped_not_rendered_as_html(self):
         """The page relies on Django's template auto-escaping — a push's
@@ -1017,7 +1096,8 @@ class BankPushesDataAPITests(TestCase):
     def test_push_fields_and_is_stale_are_reflected_correctly(self):
         push = BankPush.objects.create(
             user=self.user, app_package="com.privatbank24", title="PB",
-            body="Card *1234, -150 UAH", idempotency_key="k1", is_stale=True,
+            body="Card *1234, -150 UAH", idempotency_key="k1",
+            is_stale=True, is_untrusted_source=True,
         )
 
         data = self.client.get(self.data_url).json()["pushes"][0]
@@ -1026,6 +1106,7 @@ class BankPushesDataAPITests(TestCase):
         self.assertEqual(data["title"], "PB")
         self.assertEqual(data["body"], "Card *1234, -150 UAH")
         self.assertTrue(data["is_stale"])
+        self.assertTrue(data["is_untrusted_source"])
         self.assertEqual(data["received_at"], push.received_at.strftime("%Y-%m-%d %H:%M:%S"))
 
     def test_raw_html_in_body_is_returned_unescaped_in_json(self):
