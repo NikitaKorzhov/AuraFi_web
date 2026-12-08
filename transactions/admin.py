@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Account, Budget, Category, Transaction
+from .models import Account, BankPush, Budget, Category, DevicePing, Transaction
 
 
 @admin.register(Category)
@@ -43,3 +43,17 @@ class AccountAdmin(admin.ModelAdmin):
     search_fields = ["user__username", "name"]
     list_filter = ["currency"]
     ordering = ["name"]
+
+
+@admin.register(BankPush)
+class BankPushAdmin(admin.ModelAdmin):
+    list_display = ["received_at", "user", "app_package", "title", "is_stale"]
+    list_filter = ["is_stale", "app_package"]
+    search_fields = ["user__username", "title", "body", "app_package"]
+    ordering = ["-received_at"]
+
+
+@admin.register(DevicePing)
+class DevicePingAdmin(admin.ModelAdmin):
+    list_display = ["user", "last_ping_at"]
+    search_fields = ["user__username"]

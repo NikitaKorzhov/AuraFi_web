@@ -2,11 +2,12 @@ from datetime import date
 from decimal import Decimal
 
 from django.contrib.auth.models import User
+from django.db import IntegrityError, transaction
 from django.test import Client, TestCase
 from django.urls import reverse
 
 from .forms import BudgetForm
-from .models import Budget, Category, Transaction
+from .models import BankPush, Budget, Category, DevicePing, Transaction
 
 TODAY = date.today()
 LAST_YEAR = date(TODAY.year - 1, TODAY.month, 1)
@@ -557,3 +558,48 @@ class BudgetViewTests(TestCase):
         by_type = {b["period_type"]: b for b in response.context["budgets"]}
         self.assertTrue(by_type["permanent"]["deferred"])
         self.assertFalse(by_type["monthly"]["deferred"])
+
+
+class BankPushDevicePingModelTests(TestCase):
+    """Pins down the two DB-level guarantees the push-intake API (a later
+    commit) will rely on: one DevicePing row per user, and no two BankPush
+    rows for the same user with the same idempotency_key. Both are
+    enforced by DB constraints, not application code, so a regression here
+    would only otherwise surface as an unhandled IntegrityError deep in
+    the API layer."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+
+    def test_second_device_ping_for_the_same_user_is_rejected(self):
+        DevicePing.objects.create(user=self.user)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            DevicePing.objects.create(user=self.user)
+
+    def test_each_user_can_have_their_own_device_ping(self):
+        DevicePing.objects.create(user=self.user)
+        DevicePing.objects.create(user=self.other_user)
+        self.assertEqual(DevicePing.objects.count(), 2)
+
+    def test_duplicate_idempotency_key_for_the_same_user_is_rejected(self):
+        BankPush.objects.create(user=self.user, body="first", idempotency_key="key-1")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            BankPush.objects.create(user=self.user, body="retry", idempotency_key="key-1")
+
+    def test_same_idempotency_key_is_fine_across_different_users(self):
+        BankPush.objects.create(user=self.user, body="push", idempotency_key="key-1")
+        BankPush.objects.create(user=self.other_user, body="push", idempotency_key="key-1")
+        self.assertEqual(BankPush.objects.count(), 2)
+
+    def test_different_idempotency_keys_for_the_same_user_both_save(self):
+        BankPush.objects.create(user=self.user, body="first push", idempotency_key="key-1")
+        BankPush.objects.create(user=self.user, body="second push", idempotency_key="key-2")
+        self.assertEqual(BankPush.objects.filter(user=self.user).count(), 2)
+
+    def test_bank_push_str_falls_back_to_body_when_title_is_blank(self):
+        push = BankPush.objects.create(
+            user=self.user, app_package="com.privatbank24", body="a" * 60, idempotency_key="key-1",
+        )
+        self.assertIn("com.privatbank24", str(push))
+        self.assertIn("a" * 40, str(push))

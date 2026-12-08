@@ -237,3 +237,57 @@ class Account(models.Model):
 
     def __str__(self):
         return f"{self.user.username} - {self.name} ({self.balance} {self.currency})"
+
+
+class DevicePing(models.Model):
+    """Last known heartbeat from the user's phone app. One row per user —
+    only the latest ping matters, no history is kept."""
+
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="device_ping")
+    last_ping_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.user.username} - last ping {self.last_ping_at}"
+
+
+class BankPush(models.Model):
+    """A raw bank push notification forwarded here from the user's phone.
+    Parsing the amount out of `body` into a `Transaction` is a later step."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="bank_pushes")
+    app_package = models.CharField(
+        max_length=150,
+        blank=True,
+        help_text="Package of the app that posted the notification, e.g. com.privatbank24",
+    )
+    title = models.CharField(max_length=255, blank=True)
+    body = models.TextField()
+    is_stale = models.BooleanField(
+        default=False,
+        help_text="True if the phone's ping was overdue when this push arrived",
+    )
+    idempotency_key = models.CharField(
+        max_length=128,
+        help_text="Client-generated id for this notification event, unchanged on retry "
+                   "(e.g. a UUID the phone app generates once per notification and resends "
+                   "unchanged if the request times out) — lets the server detect a retried "
+                   "push after a network failure and avoid storing it twice.",
+    )
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Bank push"
+        verbose_name_plural = "Bank pushes"
+        ordering = ["-received_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "idempotency_key"],
+                name="unique_push_per_user_idempotency_key",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["user", "-received_at"]),
+        ]
+
+    def __str__(self):
+        return f"{self.user.username} - {self.app_package or 'unknown'}: {self.title or self.body[:40]}"
