@@ -9,4 +9,5 @@
     <a href="{% url 'transactions:top_expenses' %}" class="{% if request.resolver_match.url_name == 'top_expenses' %}active{% endif %}">Top 5 expenses</a>
     <a href="{% url 'transactions:expenses_chart' %}" class="{% if request.resolver_match.url_name == 'expenses_chart' %}active{% endif %}">Expenses chart</a>
     <a href="{% url 'transactions:convert' %}" class="{% if request.resolver_match.url_name == 'convert' %}active{% endif %}">Currency converter</a>
+    <a href="{% url 'transactions:bank_pushes_list' %}" class="{% if request.resolver_match.url_name == 'bank_pushes_list' %}active{% endif %}">Bank pushes</a>
 </nav>

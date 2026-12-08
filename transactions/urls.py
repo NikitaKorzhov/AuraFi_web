@@ -29,4 +29,5 @@ urlpatterns = [
     path("top-expenses/", views.top_expenses, name="top_expenses"),
     path("convert/", views.convert_currency, name="convert"),
     path("expenses-chart/", views.expenses_chart, name="expenses_chart"),
+    path("pushes/", views.bank_pushes_list, name="bank_pushes_list"),
 ]

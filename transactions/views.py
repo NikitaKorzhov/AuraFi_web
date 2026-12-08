@@ -9,7 +9,7 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
 from .forms import BudgetForm, CategoryForm, TransactionForm
-from .models import Budget, Category, Transaction
+from .models import BankPush, Budget, Category, Transaction
 
 PROJECT_NAME = "AuraFi"
 
@@ -35,6 +35,17 @@ def home(request):
         "project_name": PROJECT_NAME,
     }
     return render(request, "transactions/home.html", context)
+
+
+@login_required
+def bank_pushes_list(request):
+    pushes = BankPush.objects.filter(user=request.user)[:200]
+    context = {
+        "title": "Bank pushes",
+        "project_name": PROJECT_NAME,
+        "pushes": pushes,
+    }
+    return render(request, "transactions/bank_pushes_list.html", context)
 
 
 def _filtered_transactions(request):

@@ -906,3 +906,67 @@ class BankPushIntakeAPITests(TestCase):
     def test_put_is_not_allowed(self):
         response = self.client.put(self.pushes_url, **self._auth(self.token))
         self.assertEqual(response.status_code, 405)
+
+
+class BankPushesPageTests(TestCase):
+    """GET /app/pushes/ — the human-facing table a logged-in user reads,
+    as opposed to the phone-facing /api/pushes/ above."""
+
+    def setUp(self):
+        self.client = Client()
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+        self.pushes_url = reverse("transactions:bank_pushes_list")
+        self.client.login(username="alice", password="pass12345")
+
+    @staticmethod
+    def _row_html(content, needle):
+        idx = content.index(needle)
+        row_start = content.rfind("<tr", 0, idx)
+        row_end = content.index("</tr>", idx)
+        return content[row_start:row_end]
+
+    def test_page_requires_login(self):
+        anon_client = Client()
+        response = anon_client.get(self.pushes_url)
+        self.assertEqual(response.status_code, 302)
+
+    def test_page_loads_for_a_logged_in_user(self):
+        response = self.client.get(self.pushes_url)
+        self.assertEqual(response.status_code, 200)
+
+    def test_empty_state_message_when_no_pushes(self):
+        response = self.client.get(self.pushes_url)
+        self.assertContains(response, "No pushes received yet.")
+
+    def test_page_shows_only_the_current_users_pushes(self):
+        BankPush.objects.create(user=self.user, body="mine", idempotency_key="k1")
+        BankPush.objects.create(user=self.other_user, body="not mine", idempotency_key="k1")
+
+        content = self.client.get(self.pushes_url).content.decode()
+
+        self.assertIn("mine", content)
+        self.assertNotIn("not mine", content)
+
+    def test_stale_push_row_gets_the_highlight_class_and_fresh_one_does_not(self):
+        BankPush.objects.create(user=self.user, body="stale one", idempotency_key="k1", is_stale=True)
+        BankPush.objects.create(user=self.user, body="fresh one", idempotency_key="k2", is_stale=False)
+
+        content = self.client.get(self.pushes_url).content.decode()
+
+        self.assertIn("push-stale", self._row_html(content, "stale one"))
+        self.assertNotIn("push-stale", self._row_html(content, "fresh one"))
+
+    def test_push_body_is_escaped_not_rendered_as_html(self):
+        """The page relies on Django's template auto-escaping — a push's
+        body/title is attacker-reachable text (anyone with a valid phone
+        token can POST arbitrary content to /api/pushes/), so this isn't
+        optional."""
+        BankPush.objects.create(
+            user=self.user, body="<script>alert(1)</script>", idempotency_key="k1",
+        )
+
+        content = self.client.get(self.pushes_url).content.decode()
+
+        self.assertNotIn("<script>alert(1)</script>", content)
+        self.assertIn("&lt;script&gt;", content)
