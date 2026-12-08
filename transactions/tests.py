@@ -1,12 +1,15 @@
 import time
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.test import Client, TestCase
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.authtoken.models import Token
 
 from .forms import BudgetForm
@@ -717,6 +720,19 @@ class DevicePingAPITests(TestCase):
         response = self.client.post(self.ping_url, HTTP_AUTHORIZATION="Token " + "0" * 40)
         self.assertEqual(response.status_code, 401)
 
+    def test_ping_with_an_inactive_users_token_is_rejected(self):
+        """DRF's TokenAuthentication checks token.user.is_active itself
+        (AuthenticationFailed -> 401) — pinning this down because a leaked
+        token for a deactivated account must stop working immediately,
+        not just stop being issued."""
+        self.user.is_active = False
+        self.user.save()
+
+        response = self.client.post(self.ping_url, **self._auth(self.token))
+
+        self.assertEqual(response.status_code, 401)
+        self.assertFalse(DevicePing.objects.filter(user=self.user).exists())
+
     def test_first_ping_creates_a_device_ping_row(self):
         self.assertFalse(DevicePing.objects.filter(user=self.user).exists())
 
@@ -753,4 +769,140 @@ class DevicePingAPITests(TestCase):
 
     def test_get_is_not_allowed(self):
         response = self.client.get(self.ping_url, **self._auth(self.token))
+        self.assertEqual(response.status_code, 405)
+
+
+class BankPushIntakeAPITests(TestCase):
+    """GET/POST /api/pushes/ (BankPushListCreateAPIView) — the core of
+    homework 45 part 2: receiving a bank push and recording whether the
+    phone's heartbeat was fresh when it arrived."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+        self.token = Token.objects.create(user=self.user)
+        self.pushes_url = reverse("bank-push-list-create")
+
+    @staticmethod
+    def _auth(token):
+        return {"HTTP_AUTHORIZATION": f"Token {token.key}"}
+
+    def _push_payload(self, **overrides):
+        payload = {"app_package": "com.privatbank24", "title": "PB", "body": "Card *1234, -150 UAH"}
+        payload.update(overrides)
+        return payload
+
+    def test_post_without_a_token_is_rejected(self):
+        response = self.client.post(self.pushes_url, self._push_payload(idempotency_key="k1"))
+        self.assertEqual(response.status_code, 401)
+
+    def test_get_without_a_token_is_rejected(self):
+        response = self.client.get(self.pushes_url)
+        self.assertEqual(response.status_code, 401)
+
+    def test_missing_idempotency_key_is_rejected(self):
+        response = self.client.post(self.pushes_url, self._push_payload(), **self._auth(self.token))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("idempotency_key", response.json())
+
+    def test_missing_body_is_rejected(self):
+        payload = self._push_payload(idempotency_key="k1")
+        del payload["body"]
+        response = self.client.post(self.pushes_url, payload, **self._auth(self.token))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("body", response.json())
+
+    def test_push_with_no_ping_at_all_is_flagged_stale(self):
+        response = self.client.post(
+            self.pushes_url, self._push_payload(idempotency_key="k1"), **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.json()["is_stale"])
+        self.assertTrue(BankPush.objects.get(idempotency_key="k1").is_stale)
+
+    def test_push_right_after_a_fresh_ping_is_not_stale(self):
+        DevicePing.objects.create(user=self.user)
+
+        response = self.client.post(
+            self.pushes_url, self._push_payload(idempotency_key="k1"), **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertFalse(response.json()["is_stale"])
+
+    def test_push_after_an_overdue_ping_is_flagged_stale(self):
+        ping = DevicePing.objects.create(user=self.user)
+        overdue = timezone.now() - timedelta(seconds=settings.PUSH_PING_TIMEOUT_SECONDS + 1)
+        DevicePing.objects.filter(pk=ping.pk).update(last_ping_at=overdue)
+
+        response = self.client.post(
+            self.pushes_url, self._push_payload(idempotency_key="k1"), **self._auth(self.token),
+        )
+        self.assertTrue(response.json()["is_stale"])
+
+    def test_push_just_within_the_timeout_is_not_stale(self):
+        ping = DevicePing.objects.create(user=self.user)
+        recent = timezone.now() - timedelta(seconds=settings.PUSH_PING_TIMEOUT_SECONDS - 5)
+        DevicePing.objects.filter(pk=ping.pk).update(last_ping_at=recent)
+
+        response = self.client.post(
+            self.pushes_url, self._push_payload(idempotency_key="k1"), **self._auth(self.token),
+        )
+        self.assertFalse(response.json()["is_stale"])
+
+    def test_get_lists_only_the_current_users_pushes(self):
+        BankPush.objects.create(user=self.user, body="mine", idempotency_key="k1")
+        BankPush.objects.create(user=self.other_user, body="not mine", idempotency_key="k1")
+
+        response = self.client.get(self.pushes_url, **self._auth(self.token))
+
+        self.assertEqual(response.status_code, 200)
+        bodies = [p["body"] for p in response.json()]
+        self.assertEqual(bodies, ["mine"])
+
+    def test_duplicate_idempotency_key_returns_the_existing_row_without_creating_a_second_one(self):
+        first = self.client.post(
+            self.pushes_url, self._push_payload(idempotency_key="k1"), **self._auth(self.token),
+        )
+        second = self.client.post(
+            self.pushes_url, self._push_payload(idempotency_key="k1", body="a different body"),
+            **self._auth(self.token),
+        )
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.json()["id"], second.json()["id"])
+        self.assertEqual(second.json()["body"], "Card *1234, -150 UAH")  # the first body, unchanged
+        self.assertEqual(BankPush.objects.filter(user=self.user, idempotency_key="k1").count(), 1)
+
+    def test_same_idempotency_key_for_two_different_users_both_save(self):
+        other_token = Token.objects.create(user=self.other_user)
+
+        self.client.post(self.pushes_url, self._push_payload(idempotency_key="k1"), **self._auth(self.token))
+        self.client.post(
+            self.pushes_url, self._push_payload(idempotency_key="k1"), **self._auth(other_token),
+        )
+
+        self.assertEqual(BankPush.objects.filter(idempotency_key="k1").count(), 2)
+
+    def test_near_simultaneous_duplicate_retry_falls_back_to_the_existing_row(self):
+        """Covers the IntegrityError safety net: if the pre-check
+        (BankPush.objects.filter(...).first()) races with another request
+        for the same idempotency_key and both pass it, the DB-level
+        UniqueConstraint stops the duplicate INSERT — the view must turn
+        that into a clean 200 with the existing row, not a 500."""
+        existing = BankPush.objects.create(user=self.user, body="first", idempotency_key="race-key")
+
+        with patch("transactions.api_views.BankPush.objects.filter") as mocked_filter:
+            mocked_filter.return_value.first.return_value = None  # pretend the pre-check found nothing
+            response = self.client.post(
+                self.pushes_url, self._push_payload(idempotency_key="race-key", body="retry"),
+                **self._auth(self.token),
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["id"], existing.id)
+        self.assertEqual(BankPush.objects.filter(user=self.user, idempotency_key="race-key").count(), 1)
+
+    def test_put_is_not_allowed(self):
+        response = self.client.put(self.pushes_url, **self._auth(self.token))
         self.assertEqual(response.status_code, 405)

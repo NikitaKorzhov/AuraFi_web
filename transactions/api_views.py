@@ -1,3 +1,9 @@
+from datetime import timedelta
+
+from django.conf import settings
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+from rest_framework import status
 from rest_framework.authentication import TokenAuthentication
 from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.permissions import IsAuthenticated
@@ -5,7 +11,8 @@ from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
-from .models import DevicePing
+from .models import BankPush, DevicePing
+from .serializers import BankPushSerializer
 
 
 class LoginRateThrottle(AnonRateThrottle):
@@ -38,3 +45,53 @@ class DevicePingAPIView(APIView):
         if not created:
             ping.save()
         return Response({"last_ping_at": ping.last_ping_at})
+
+
+def _is_ping_stale(user):
+    ping = DevicePing.objects.filter(user=user).first()
+    if ping is None:
+        return True
+    timeout = timedelta(seconds=settings.PUSH_PING_TIMEOUT_SECONDS)
+    return timezone.now() - ping.last_ping_at > timeout
+
+
+class BankPushListCreateAPIView(APIView):
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        pushes = BankPush.objects.filter(user=request.user)[:200]
+        return Response(BankPushSerializer(pushes, many=True).data)
+
+    def post(self, request):
+        serializer = BankPushSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        key = serializer.validated_data["idempotency_key"]
+
+        # Check-then-insert: covers the common case (phone retries after a
+        # timeout, no new request is in flight yet) with one extra query.
+        existing = BankPush.objects.filter(user=request.user, idempotency_key=key).first()
+        if existing is not None:
+            return Response(BankPushSerializer(existing).data, status=status.HTTP_200_OK)
+
+        try:
+            # The inner atomic() block matters here, not just style: Model.save()
+            # wraps its INSERT in transaction.mark_for_rollback_on_error(), which
+            # marks the *enclosing* atomic block (if any — e.g. Django TestCase's
+            # per-test wrapper, or ATOMIC_REQUESTS in production) as needing a
+            # full rollback the instant the IntegrityError occurs, regardless of
+            # whether we catch it right here. Without this nested atomic(), the
+            # BankPush.objects.get(...) below would itself fail with
+            # TransactionManagementError instead of returning the clean 200.
+            with transaction.atomic():
+                serializer.save(user=request.user, is_stale=_is_ping_stale(request.user))
+        except IntegrityError:
+            # Safety net for the rare race (two near-simultaneous retries both
+            # passed the check above) — the DB-level UniqueConstraint on
+            # (user, idempotency_key) is what actually prevents the duplicate
+            # row; this just turns that into a clean idempotent response
+            # instead of a 500.
+            existing = BankPush.objects.get(user=request.user, idempotency_key=key)
+            return Response(BankPushSerializer(existing).data, status=status.HTTP_200_OK)
+
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
