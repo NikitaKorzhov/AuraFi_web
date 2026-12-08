@@ -1,3 +1,4 @@
+import time
 from datetime import date
 from decimal import Decimal
 
@@ -692,3 +693,64 @@ class LoginAPITests(TestCase):
 
         response = self.client.post(self.login_url, {"username": "alice", "password": "wrong"})
         self.assertEqual(response.status_code, 429)
+
+
+class DevicePingAPITests(TestCase):
+    """POST /api/ping/ (DevicePingAPIView) — the phone's heartbeat that
+    the push-intake API (a later commit) checks to decide is_stale."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+        self.token = Token.objects.create(user=self.user)
+        self.ping_url = reverse("device-ping")
+
+    @staticmethod
+    def _auth(token):
+        return {"HTTP_AUTHORIZATION": f"Token {token.key}"}
+
+    def test_ping_without_a_token_is_rejected(self):
+        response = self.client.post(self.ping_url)
+        self.assertEqual(response.status_code, 401)
+
+    def test_ping_with_an_invalid_token_is_rejected(self):
+        response = self.client.post(self.ping_url, HTTP_AUTHORIZATION="Token " + "0" * 40)
+        self.assertEqual(response.status_code, 401)
+
+    def test_first_ping_creates_a_device_ping_row(self):
+        self.assertFalse(DevicePing.objects.filter(user=self.user).exists())
+
+        response = self.client.post(self.ping_url, **self._auth(self.token))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("last_ping_at", response.json())
+        self.assertTrue(DevicePing.objects.filter(user=self.user).exists())
+
+    def test_repeated_ping_updates_last_ping_at_without_duplicating_the_row(self):
+        """Regression test for the update_or_create(defaults={}) no-op bug
+        caught during planning: a second ping for the same user must
+        actually move last_ping_at forward, not silently do nothing."""
+        first = self.client.post(self.ping_url, **self._auth(self.token))
+        first_ping_at = first.json()["last_ping_at"]
+
+        time.sleep(0.01)
+
+        second = self.client.post(self.ping_url, **self._auth(self.token))
+        second_ping_at = second.json()["last_ping_at"]
+
+        self.assertNotEqual(first_ping_at, second_ping_at)
+        self.assertEqual(DevicePing.objects.filter(user=self.user).count(), 1)
+
+    def test_each_user_pings_independently(self):
+        other_token = Token.objects.create(user=self.other_user)
+
+        self.client.post(self.ping_url, **self._auth(self.token))
+        self.client.post(self.ping_url, **self._auth(other_token))
+
+        self.assertEqual(DevicePing.objects.count(), 2)
+        self.assertTrue(DevicePing.objects.filter(user=self.user).exists())
+        self.assertTrue(DevicePing.objects.filter(user=self.other_user).exists())
+
+    def test_get_is_not_allowed(self):
+        response = self.client.get(self.ping_url, **self._auth(self.token))
+        self.assertEqual(response.status_code, 405)
