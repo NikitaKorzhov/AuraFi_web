@@ -10,10 +10,15 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/4.2/ref/settings/
 """
 
+import os
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+load_dotenv(BASE_DIR / ".env")
 
 
 # Quick-start development settings - unsuitable for production
@@ -39,9 +44,22 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'django.contrib.humanize',
     'rest_framework',
+    'rest_framework.authtoken',
     'core',
     'transactions',
 ]
+
+REST_FRAMEWORK = {
+    "DEFAULT_THROTTLE_RATES": {
+        "login": "5/min",
+    },
+}
+
+# Contract with the phone app's push-forwarding service: how often it's
+# expected to call POST /api/ping/, and how long without one before new
+# pushes get flagged is_stale=True (see transactions/api_views.py).
+PUSH_PING_INTERVAL_SECONDS = int(os.environ.get("PUSH_PING_INTERVAL_SECONDS", "300"))
+PUSH_PING_TIMEOUT_SECONDS = int(os.environ.get("PUSH_PING_TIMEOUT_SECONDS", "600"))
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',

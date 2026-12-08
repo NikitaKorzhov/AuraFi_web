@@ -2,9 +2,11 @@ from datetime import date
 from decimal import Decimal
 
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.test import Client, TestCase
 from django.urls import reverse
+from rest_framework.authtoken.models import Token
 
 from .forms import BudgetForm
 from .models import BankPush, Budget, Category, DevicePing, Transaction
@@ -603,3 +605,90 @@ class BankPushDevicePingModelTests(TestCase):
         )
         self.assertIn("com.privatbank24", str(push))
         self.assertIn("a" * 40, str(push))
+
+
+class LoginAPITests(TestCase):
+    """POST /api/auth/login/ (ThrottledObtainAuthToken) — the phone's
+    entry point before it can call /api/ping/ or /api/pushes/.
+
+    AnonRateThrottle's counter lives in the cache, keyed by client IP —
+    LocMemCache isn't reset between tests automatically, and the Django
+    test client always uses the same fake IP, so every test here clears
+    the cache in setUp. Without that, an earlier test's login attempts
+    would carry over and could trip a later test's throttle check (or
+    vice versa), depending on test order.
+    """
+
+    def setUp(self):
+        cache.clear()
+        self.login_url = reverse("api-login")
+        self.user = User.objects.create_user("alice", password="Str0ngPass!23")
+
+    def test_valid_credentials_return_the_users_token(self):
+        response = self.client.post(self.login_url, {"username": "alice", "password": "Str0ngPass!23"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["token"], Token.objects.get(user=self.user).key)
+
+    def test_valid_credentials_as_json_also_work(self):
+        response = self.client.post(
+            self.login_url,
+            data={"username": "alice", "password": "Str0ngPass!23"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_wrong_password_is_rejected_without_issuing_a_token(self):
+        response = self.client.post(self.login_url, {"username": "alice", "password": "wrong"})
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Token.objects.filter(user=self.user).exists())
+
+    def test_unknown_username_is_rejected(self):
+        response = self.client.post(self.login_url, {"username": "nobody", "password": "whatever"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_missing_password_is_rejected(self):
+        response = self.client.post(self.login_url, {"username": "alice"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_missing_username_is_rejected(self):
+        response = self.client.post(self.login_url, {"password": "Str0ngPass!23"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_empty_body_is_rejected(self):
+        response = self.client.post(self.login_url, {})
+        self.assertEqual(response.status_code, 400)
+
+    def test_inactive_user_is_rejected(self):
+        self.user.is_active = False
+        self.user.save()
+        response = self.client.post(self.login_url, {"username": "alice", "password": "Str0ngPass!23"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_repeated_login_reuses_the_same_token_instead_of_issuing_a_new_one(self):
+        first = self.client.post(self.login_url, {"username": "alice", "password": "Str0ngPass!23"})
+        second = self.client.post(self.login_url, {"username": "alice", "password": "Str0ngPass!23"})
+        self.assertEqual(first.json()["token"], second.json()["token"])
+        self.assertEqual(Token.objects.filter(user=self.user).count(), 1)
+
+    def test_get_is_not_allowed(self):
+        response = self.client.get(self.login_url)
+        self.assertEqual(response.status_code, 405)
+
+    def test_sixth_request_within_a_minute_is_throttled(self):
+        for _ in range(5):
+            response = self.client.post(self.login_url, {"username": "alice", "password": "wrong"})
+            self.assertEqual(response.status_code, 400)
+
+        response = self.client.post(self.login_url, {"username": "alice", "password": "wrong"})
+        self.assertEqual(response.status_code, 429)
+
+    def test_throttle_counts_successful_and_failed_attempts_together(self):
+        """The throttle check runs in APIView.dispatch() before post()'s
+        body — it doesn't care whether credentials were right, so a
+        correct login still occupies one of the 5 slots per minute."""
+        self.client.post(self.login_url, {"username": "alice", "password": "Str0ngPass!23"})
+        for _ in range(4):
+            self.client.post(self.login_url, {"username": "alice", "password": "wrong"})
+
+        response = self.client.post(self.login_url, {"username": "alice", "password": "wrong"})
+        self.assertEqual(response.status_code, 429)

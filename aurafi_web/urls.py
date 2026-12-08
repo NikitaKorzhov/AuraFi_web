@@ -39,4 +39,5 @@ urlpatterns = [
     path('accounts/logout/', auth_views.LogoutView.as_view(next_page='login'), name='logout'),
     path('', include('core.urls')),
     path('app/', include('transactions.urls')),
+    path('api/', include('transactions.api_urls')),
 ]
