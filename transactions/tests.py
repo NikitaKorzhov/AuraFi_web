@@ -970,3 +970,72 @@ class BankPushesPageTests(TestCase):
 
         self.assertNotIn("<script>alert(1)</script>", content)
         self.assertIn("&lt;script&gt;", content)
+
+    def test_page_script_renders_with_textcontent_not_innerhtml(self):
+        """Regression guard for the XSS fix caught during planning: the
+        polling script must build rows with textContent (always escapes),
+        never innerHTML string concatenation (would re-introduce stored
+        XSS via a push's title/body, which is attacker-reachable text)."""
+        content = self.client.get(self.pushes_url).content.decode()
+
+        self.assertIn("textContent", content)
+        self.assertNotIn("innerHTML", content)
+        self.assertIn("fetch(", content)
+        self.assertIn("setInterval(", content)
+
+
+class BankPushesDataAPITests(TestCase):
+    """GET /app/pushes/data/ (bank_pushes_data) — the JSON the polling
+    script on /app/pushes/ fetches every ~5s."""
+
+    def setUp(self):
+        self.client = Client()
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+        self.data_url = reverse("transactions:bank_pushes_data")
+        self.client.login(username="alice", password="pass12345")
+
+    def test_endpoint_requires_login(self):
+        anon_client = Client()
+        response = anon_client.get(self.data_url)
+        self.assertEqual(response.status_code, 302)
+
+    def test_empty_list_when_no_pushes(self):
+        response = self.client.get(self.data_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"pushes": []})
+
+    def test_returns_only_the_current_users_pushes(self):
+        BankPush.objects.create(user=self.user, body="mine", idempotency_key="k1")
+        BankPush.objects.create(user=self.other_user, body="not mine", idempotency_key="k1")
+
+        data = self.client.get(self.data_url).json()["pushes"]
+
+        self.assertEqual(len(data), 1)
+        self.assertEqual(data[0]["body"], "mine")
+
+    def test_push_fields_and_is_stale_are_reflected_correctly(self):
+        push = BankPush.objects.create(
+            user=self.user, app_package="com.privatbank24", title="PB",
+            body="Card *1234, -150 UAH", idempotency_key="k1", is_stale=True,
+        )
+
+        data = self.client.get(self.data_url).json()["pushes"][0]
+
+        self.assertEqual(data["app_package"], "com.privatbank24")
+        self.assertEqual(data["title"], "PB")
+        self.assertEqual(data["body"], "Card *1234, -150 UAH")
+        self.assertTrue(data["is_stale"])
+        self.assertEqual(data["received_at"], push.received_at.strftime("%Y-%m-%d %H:%M:%S"))
+
+    def test_raw_html_in_body_is_returned_unescaped_in_json(self):
+        """JSON is not HTML — the raw string must survive untouched here.
+        Safety against XSS is the client's job (textContent, see the
+        script regression test above), not this endpoint's."""
+        BankPush.objects.create(
+            user=self.user, body="<script>alert(1)</script>", idempotency_key="k1",
+        )
+
+        data = self.client.get(self.data_url).json()["pushes"][0]
+
+        self.assertEqual(data["body"], "<script>alert(1)</script>")

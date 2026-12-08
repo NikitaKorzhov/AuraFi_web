@@ -5,7 +5,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db.models import Sum
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
 from .forms import BudgetForm, CategoryForm, TransactionForm
@@ -46,6 +46,22 @@ def bank_pushes_list(request):
         "pushes": pushes,
     }
     return render(request, "transactions/bank_pushes_list.html", context)
+
+
+@login_required
+def bank_pushes_data(request):
+    pushes = BankPush.objects.filter(user=request.user)[:200]
+    data = [
+        {
+            "received_at": p.received_at.strftime("%Y-%m-%d %H:%M:%S"),
+            "app_package": p.app_package,
+            "title": p.title,
+            "body": p.body,
+            "is_stale": p.is_stale,
+        }
+        for p in pushes
+    ]
+    return JsonResponse({"pushes": data})
 
 
 def _filtered_transactions(request):

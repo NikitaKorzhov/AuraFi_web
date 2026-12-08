@@ -22,4 +22,48 @@
         </tbody>
     </table>
 </div>
+
+<script>
+(function () {
+    var tbody = document.querySelector("#pushes-table tbody");
+    var url = "{% url 'transactions:bank_pushes_data' %}";
+
+    function cell(text) {
+        var td = document.createElement("td");
+        td.textContent = text || "";
+        return td;
+    }
+
+    function render(pushes) {
+        tbody.replaceChildren();
+
+        if (!pushes.length) {
+            var emptyRow = document.createElement("tr");
+            var emptyCell = cell("No pushes received yet.");
+            emptyCell.colSpan = 4;
+            emptyRow.appendChild(emptyCell);
+            tbody.appendChild(emptyRow);
+            return;
+        }
+
+        pushes.forEach(function (p) {
+            var row = document.createElement("tr");
+            if (p.is_stale) row.className = "push-stale";
+            row.appendChild(cell(p.received_at));
+            row.appendChild(cell(p.app_package || "—"));
+            row.appendChild(cell(p.title));
+            row.appendChild(cell(p.body));
+            tbody.appendChild(row);
+        });
+    }
+
+    function refresh() {
+        fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+            render(data.pushes);
+        });
+    }
+
+    setInterval(refresh, 5000);
+})();
+</script>
 {% endblock %}
