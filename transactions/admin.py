@@ -7,6 +7,7 @@ from .models import (
     Budget,
     Category,
     DevicePing,
+    MerchantCategoryRule,
     Transaction,
     TrustedBank,
 )
@@ -83,3 +84,10 @@ class TrustedBankAdmin(admin.ModelAdmin):
     list_display = ["name", "app_package"]
     search_fields = ["name", "app_package"]
     ordering = ["name"]
+
+
+@admin.register(MerchantCategoryRule)
+class MerchantCategoryRuleAdmin(admin.ModelAdmin):
+    list_display = ["merchant_pattern", "category"]
+    search_fields = ["merchant_pattern"]
+    ordering = ["merchant_pattern"]

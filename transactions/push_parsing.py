@@ -19,7 +19,7 @@ import re
 from django.core.exceptions import ValidationError
 from django.db import transaction as db_transaction
 
-from .models import AccountBalanceSnapshot, BankPush, Transaction
+from .models import AccountBalanceSnapshot, BankPush, Category, MerchantCategoryRule, Transaction
 
 DUPLICATE_CONTENT_WINDOW_SECONDS = 10
 
@@ -29,6 +29,22 @@ class ParsedPush:
     amount: Decimal
     transaction_type: str  # "income" | "expense"
     description: str
+    category: Category | None = None  # see guess_category()
+
+
+def guess_category(text: str) -> Category | None:
+    """Case-insensitive substring match of `text` against
+    MerchantCategoryRule.merchant_pattern — e.g. a push description of
+    "Фора\\nБаланс ..." → "Food". Returns None (leaves the transaction
+    "Uncategorized") when nothing matches, which is the common case for
+    anything that isn't a recognized grocery chain yet."""
+    if not text:
+        return None
+    lowered = text.lower()
+    for rule in MerchantCategoryRule.objects.select_related("category"):
+        if rule.merchant_pattern.lower() in lowered:
+            return rule.category
+    return None
 
 
 def parse_privatbank(push) -> ParsedPush | None:
@@ -64,10 +80,12 @@ def parse_privatbank(push) -> ParsedPush | None:
         # довелось би ловити нижче по стеку (див. фікс у п.5 плану).
         return None
 
+    description = push.body.split("\n")[0]
     return ParsedPush(
         amount=net_amount,
         transaction_type=transaction_type,
-        description=push.body.split("\n")[0],
+        description=description,
+        category=guess_category(description),
     )
 
 
@@ -134,7 +152,17 @@ def parse_monobank(push) -> ParsedPush | None:
         snapshot.save(update_fields=["balance"])
 
     transaction_type = "income" if new_balance > old_balance else "expense"
-    return ParsedPush(amount=amount, transaction_type=transaction_type, description="Monobank")
+    # Перший рядок body — це або замаскована картка ("516874******5500"
+    # для переказів), або назва магазину ("Фора" для покупок). В обох
+    # випадках це найкращий доступний опис; для покупок він же дає
+    # guess_category() за що зачепитись.
+    description = push.body.split("\n")[0]
+    return ParsedPush(
+        amount=amount,
+        transaction_type=transaction_type,
+        description=description,
+        category=guess_category(description),
+    )
 
 
 PARSERS = {
@@ -234,7 +262,7 @@ def try_convert_to_transaction(push: BankPush) -> None:
                 amount=parsed.amount,
                 date=push.received_at.date(),
                 description=parsed.description,
-                category=None,  # "Uncategorized" — користувач докатегоризує сам
+                category=parsed.category,  # guess_category() — None лишає "Uncategorized"
             )
             BankPush.objects.filter(pk=push.pk).update(transaction=txn)
     except ValidationError as exc:

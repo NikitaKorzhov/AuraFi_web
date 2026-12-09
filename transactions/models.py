@@ -362,3 +362,30 @@ class TrustedBank(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.app_package})"
+
+
+class MerchantCategoryRule(models.Model):
+    """Maps a merchant-name pattern (as it appears in a bank push's
+    description — e.g. "Фора") to a Category, so the push parser can
+    auto-categorize common purchases instead of leaving every
+    auto-created Transaction "Uncategorized". Matching is a
+    case-insensitive substring check (see push_parsing.guess_category),
+    so case/register variants of the same spelling need only one row —
+    but a different transliteration or form of the same merchant name
+    (e.g. "сільпо" vs "silpo") needs its own row."""
+
+    merchant_pattern = models.CharField(
+        max_length=100,
+        unique=True,
+        help_text="Case-insensitive substring matched against a push's "
+                   "description, e.g. 'фора', 'fora', 'сільпо'.",
+    )
+    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name="merchant_rules")
+
+    class Meta:
+        verbose_name = "Merchant category rule"
+        verbose_name_plural = "Merchant category rules"
+        ordering = ["merchant_pattern"]
+
+    def __str__(self):
+        return f"{self.merchant_pattern} → {self.category.name}"

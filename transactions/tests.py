@@ -20,11 +20,13 @@ from .models import (
     Budget,
     Category,
     DevicePing,
+    MerchantCategoryRule,
     Transaction,
     TrustedBank,
 )
 from .push_parsing import (
     ParsedPush,
+    guess_category,
     parse_monobank,
     parse_privatbank,
     try_convert_to_transaction,
@@ -44,7 +46,7 @@ class BudgetModelTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user("alice", password="pass12345")
         self.other_user = User.objects.create_user("bob", password="pass12345")
-        self.food = Category.objects.create(name="Food", category_type="expense")
+        self.food, _ = Category.objects.get_or_create(name="Food", category_type="expense")
 
     def _spend(self, user, amount, on_date, category=None):
         return Transaction.objects.create(
@@ -266,7 +268,7 @@ class BudgetFormTests(TestCase):
 
     def setUp(self):
         self.user = User.objects.create_user("alice", password="pass12345")
-        self.food = Category.objects.create(name="Food", category_type="expense")
+        self.food, _ = Category.objects.get_or_create(name="Food", category_type="expense")
         self.income_category = Category.objects.create(name="Paycheck", category_type="income")
 
     def _form(self, user, **data):
@@ -443,7 +445,7 @@ class BudgetViewTests(TestCase):
         self.client = Client()
         self.user = User.objects.create_user("alice", password="pass12345")
         self.other_user = User.objects.create_user("bob", password="pass12345")
-        self.food = Category.objects.create(name="Food", category_type="expense")
+        self.food, _ = Category.objects.get_or_create(name="Food", category_type="expense")
         self.client.login(username="alice", password="pass12345")
 
     def test_create_budget_requires_login(self):
@@ -1661,6 +1663,33 @@ class MonobankParserTests(TestCase):
             AccountBalanceSnapshot.objects.filter(user=self.user, app_package="com.ftband.mono").count(), 1,
         )
 
+    def test_purchase_at_a_known_grocery_chain_gets_auto_categorized(self):
+        """Real prod example (push id=38): "Фора" purchase, 1707.39₴
+        drop in balance — must come out as Food, not Uncategorized."""
+        AccountBalanceSnapshot.objects.create(
+            user=self.user, app_package="com.ftband.mono",
+            account_hint="com.ftband.mono", balance=Decimal("12060.09"),
+        )
+        push = self._push("🍞 1 707.39₴", "Фора\nБаланс 10 352.70₴ 🐇")
+
+        parsed = parse_monobank(push)
+
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.category, Category.objects.get(name="Food"))
+        self.assertEqual(parsed.description, "Фора")
+
+    def test_transfer_push_has_no_category_guess(self):
+        """A masked card number isn't a merchant name — must not match
+        any rule by accident."""
+        baseline = self._push("👈💳 10.00₴", "516874******5500\nБаланс 100₴ 🐇")
+        self.assertIsNone(parse_monobank(baseline))  # first push: just a baseline
+
+        push = self._push("👈💳 5.00₴", "516874******5500\nБаланс 95₴ 🐇")
+        parsed = parse_monobank(push)
+
+        self.assertIsNotNone(parsed)
+        self.assertIsNone(parsed.category)
+
     def test_missing_amount_in_title_is_not_a_transaction(self):
         push = self._push("Monobank news", "516874******5500\nБаланс 100₴")
         self.assertIsNone(parse_monobank(push))
@@ -1703,6 +1732,52 @@ class PushParserRegistryTests(TestCase):
         self.assertIsNone(try_parse_push(push))
 
 
+class GuessCategoryTests(TestCase):
+    """guess_category() — maps a push's merchant/description text to a
+    Category via MerchantCategoryRule (seeded by migration 0012:
+    Фора/Сільпо/АТБ and their Latin transliterations -> Food)."""
+
+    def test_cyrillic_pattern_matches_case_insensitively(self):
+        food = Category.objects.get(name="Food")
+        self.assertEqual(guess_category("Фора"), food)
+        self.assertEqual(guess_category("фора"), food)
+        self.assertEqual(guess_category("ФОРА"), food)
+
+    def test_latin_transliteration_also_matches(self):
+        food = Category.objects.get(name="Food")
+        self.assertEqual(guess_category("FORA"), food)
+        self.assertEqual(guess_category("Silpo"), food)
+        self.assertEqual(guess_category("ATB market #42"), food)
+
+    def test_silpo_and_atb_cyrillic_match(self):
+        food = Category.objects.get(name="Food")
+        self.assertEqual(guess_category("Сільпо"), food)
+        self.assertEqual(guess_category("АТБ"), food)
+
+    def test_substring_match_within_a_longer_description(self):
+        """Real push descriptions can have more than just the bare
+        merchant name — matching must work as a substring, not require
+        an exact equality."""
+        food = Category.objects.get(name="Food")
+        self.assertEqual(guess_category("ТОВ Фора-13, вул. Хрещатик"), food)
+
+    def test_unknown_merchant_returns_none(self):
+        self.assertIsNone(guess_category("Starbucks"))
+        self.assertIsNone(guess_category("516874******5500"))  # масквана картка, не магазин
+
+    def test_empty_text_returns_none(self):
+        self.assertIsNone(guess_category(""))
+        self.assertIsNone(guess_category(None))
+
+    def test_new_rule_is_picked_up_without_code_changes(self):
+        """The whole point of storing this as seed data, not a hardcoded
+        dict: adding a row should be enough."""
+        other = Category.objects.create(name="Pharmacy", category_type="expense")
+        MerchantCategoryRule.objects.create(merchant_pattern="аптека", category=other)
+
+        self.assertEqual(guess_category("Аптека Низьких Цін"), other)
+
+
 class TryConvertToTransactionTests(TestCase):
     """try_convert_to_transaction() — the orchestration function called
     both by POST /api/pushes/ in real time and by the
@@ -1739,6 +1814,32 @@ class TryConvertToTransactionTests(TestCase):
         self.assertEqual(reloaded.transaction.transaction_type, "income")
         self.assertEqual(reloaded.transaction.user, self.user)
         self.assertEqual(reloaded.transaction.category, None)
+
+    def test_recognized_grocery_purchase_is_auto_categorized_as_food(self):
+        """End-to-end version of the parser-level guess_category() tests:
+        a Monobank purchase at a seeded merchant must come out of
+        try_convert_to_transaction() with transaction.category == Food,
+        not left Uncategorized. Mirrors real prod push id=38."""
+        AccountBalanceSnapshot.objects.create(
+            user=self.user, app_package="com.ftband.mono",
+            account_hint="com.ftband.mono", balance=Decimal("12060.09"),
+        )
+        baseline = self._push(
+            app_package="com.ftband.mono", title="👈💳 1.00₴",
+            body="516874******5500\nБаланс 12060.09₴ 🐇", idempotency_key="k-baseline",
+        )
+        try_convert_to_transaction(baseline)
+        self.assertIsNone(BankPush.objects.get(pk=baseline.pk).transaction)
+
+        push = self._push(
+            app_package="com.ftband.mono", title="🍞 1 707.39₴",
+            body="Фора\nБаланс 10 352.70₴ 🐇", idempotency_key="k-fora",
+        )
+        try_convert_to_transaction(push)
+
+        reloaded = BankPush.objects.get(pk=push.pk)
+        self.assertIsNotNone(reloaded.transaction)
+        self.assertEqual(reloaded.transaction.category, Category.objects.get(name="Food"))
 
     def test_push_that_matches_no_pattern_is_left_unconverted_without_a_crash(self):
         """Real prod example (push id=15) — a reminder, not a transaction."""
@@ -1888,6 +1989,64 @@ class ParsePendingPushesCommandTests(TestCase):
         txn = Transaction.objects.first()
         self.assertEqual(txn.transaction_type, "expense")
         self.assertEqual(txn.amount, Decimal("5.00"))
+
+
+class RecategorizePushTransactionsCommandTests(TestCase):
+    """`manage.py recategorize_push_transactions` — backfills a
+    category onto push-derived transactions that were created before a
+    matching MerchantCategoryRule existed (real case: push id=38,
+    "Фора", converted before the Food rules were seeded)."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.food = Category.objects.get(name="Food")
+
+    def _txn_from_push(self, description, idempotency_key="k1"):
+        txn = Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("10.00"),
+            date=timezone.now().date(), description=description,
+        )
+        push = BankPush.objects.create(
+            user=self.user, app_package="com.ftband.mono", title="x", body=description,
+            idempotency_key=idempotency_key, transaction=txn,
+        )
+        return txn, push
+
+    def test_uncategorized_push_transaction_matching_a_rule_gets_categorized(self):
+        txn, _ = self._txn_from_push("Фора")
+        call_command("recategorize_push_transactions")
+        txn.refresh_from_db()
+        self.assertEqual(txn.category, self.food)
+
+    def test_push_transaction_matching_no_rule_is_left_uncategorized(self):
+        txn, _ = self._txn_from_push("Якийсь невідомий магазин")
+        call_command("recategorize_push_transactions")
+        txn.refresh_from_db()
+        self.assertIsNone(txn.category)
+
+    def test_already_categorized_transaction_is_not_overwritten(self):
+        other = Category.objects.create(name="Other expense", category_type="expense")
+        txn, _ = self._txn_from_push("Фора")
+        txn.category = other
+        txn.save(update_fields=["category"])
+
+        call_command("recategorize_push_transactions")
+
+        txn.refresh_from_db()
+        self.assertEqual(txn.category, other)
+
+    def test_manual_transaction_without_a_source_push_is_never_touched(self):
+        """Explicit safety net for the user's real pre-existing manual
+        transaction (92000₴ income, no source_pushes) — must never be
+        picked up by this command even if its description happens to
+        contain a merchant pattern."""
+        manual = Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("92000.00"),
+            date=timezone.now().date(), description="Фора",
+        )
+        call_command("recategorize_push_transactions")
+        manual.refresh_from_db()
+        self.assertIsNone(manual.category)
 
 
 class BankPushAPITriggersConversionTests(TestCase):
