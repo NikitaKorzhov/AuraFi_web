@@ -1,8 +1,9 @@
-from datetime import date
+from datetime import date, datetime, time
 
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils import timezone
 
 
 class Category(models.Model):
@@ -63,19 +64,29 @@ class Transaction(models.Model):
     date = models.DateField()
     description = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    occurred_at = models.DateTimeField(
+        null=True, blank=True, editable=False,
+        help_text="Exact moment this transaction happened, when known (bank "
+                   "push conversion sets this to the push's real received_at "
+                   "timestamp). Falls back to midnight of `date` for manual "
+                   "entries, which have no time-of-day input. Exists so the "
+                   "list can be ordered by date AND time, not just by day — "
+                   "`created_at` alone is insertion order, not event time, "
+                   "and can disagree with it for backfilled/edited rows.",
+    )
 
     class Meta:
         verbose_name = "Transaction"
         verbose_name_plural = "Transactions"
         # "-date" alone ties on same-day transactions (common: several
-        # bank pushes in one day), and Postgres gives no guarantee on
-        # the order of tied rows without an explicit tiebreaker — "-date"
-        # on its own can reorder those on every query. "-created_at"
-        # breaks the tie using true insertion order, which matches real
-        # chronology for push-derived transactions (created in
-        # received_at order) and leaves manual entries exactly where
-        # their explicit `date` already puts them.
-        ordering = ["-date", "-created_at"]
+        # bank pushes in one day), and Postgres gives no guarantee on the
+        # order of tied rows without an explicit tiebreaker. "-occurred_at"
+        # carries both date and time of the real event (see save()), so it
+        # alone is enough for same-day ordering; "-created_at" is only a
+        # last-resort tiebreak for the rare case of two rows with the exact
+        # same occurred_at (e.g. several manual entries on one day with no
+        # time info at all).
+        ordering = ["-occurred_at", "-created_at"]
         indexes = [
             models.Index(fields=["user", "-date"]),
             models.Index(fields=["transaction_type"]),
@@ -92,6 +103,16 @@ class Transaction(models.Model):
 
     def save(self, *args, **kwargs):
         self.clean()
+        # Keep occurred_at in sync with `date`: unset on first save, or
+        # stale after `date` was edited (e.g. via the transaction edit
+        # form) without a matching, more precise occurred_at — in both
+        # cases midnight of `date` is the best available time. A value
+        # that already agrees with `date` (set explicitly to a push's
+        # real received_at by try_convert_to_transaction) is left alone.
+        if self.date is not None:
+            local_date = timezone.localtime(self.occurred_at).date() if self.occurred_at else None
+            if local_date != self.date:
+                self.occurred_at = timezone.make_aware(datetime.combine(self.date, time.min))
         super().save(*args, **kwargs)
 
     @classmethod

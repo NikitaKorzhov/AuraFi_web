@@ -1,5 +1,6 @@
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from datetime import time as time_of_day
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -38,10 +39,13 @@ LAST_YEAR = date(TODAY.year - 1, TODAY.month, 1)
 
 
 class TransactionOrderingTests(TestCase):
-    """Default ordering must be fully chronological, including
-    same-day transactions — "-date" alone ties on same-day rows, and
-    Postgres gives no guarantee on tied-row order without an explicit
-    tiebreaker (confirmed on prod: 8 transactions sharing one date)."""
+    """Default ordering must be fully chronological by date AND time,
+    not just by day — "-date" alone ties on same-day rows (confirmed
+    on prod: 8 transactions sharing one date), and even "-created_at"
+    as a tiebreaker is only insertion order, not real event time.
+    `occurred_at` carries the real timestamp (exact for push-derived
+    transactions, midnight-of-`date` for manual ones with no
+    time-of-day input) and is what ordering actually uses."""
 
     def setUp(self):
         self.user = User.objects.create_user("alice", password="pass12345")
@@ -54,7 +58,12 @@ class TransactionOrderingTests(TestCase):
         defaults.update(overrides)
         return Transaction.objects.create(**defaults)
 
-    def test_same_day_transactions_are_ordered_newest_created_first(self):
+    def test_manual_entry_defaults_occurred_at_to_midnight_of_its_date(self):
+        txn = self._txn(TODAY)
+        self.assertEqual(timezone.localtime(txn.occurred_at).date(), TODAY)
+        self.assertEqual(timezone.localtime(txn.occurred_at).time(), time_of_day.min)
+
+    def test_same_day_manual_entries_with_no_time_info_order_newest_created_first(self):
         first = self._txn(TODAY, description="first")
         second = self._txn(TODAY, description="second")
         third = self._txn(TODAY, description="third")
@@ -75,6 +84,35 @@ class TransactionOrderingTests(TestCase):
         ordered = list(Transaction.objects.filter(user=self.user))
 
         self.assertEqual(ordered, [newer, older])
+
+    def test_same_day_push_derived_transactions_order_by_real_time_not_creation_order(self):
+        """The actual bug report: two transactions dated the same day
+        must sort by the real time they happened, not by whatever order
+        rows happened to be created/backfilled in. Create the later-in-
+        the-day push first and the earlier-in-the-day push second —
+        correct output still puts the later time on top."""
+        evening = timezone.make_aware(datetime.combine(TODAY, time_of_day(18, 0)))
+        morning = timezone.make_aware(datetime.combine(TODAY, time_of_day(9, 0)))
+
+        evening_txn = self._txn(TODAY, description="evening", occurred_at=evening)
+        morning_txn = self._txn(TODAY, description="morning", occurred_at=morning)
+
+        ordered = list(Transaction.objects.filter(user=self.user))
+
+        self.assertEqual(ordered, [evening_txn, morning_txn])
+
+    def test_editing_the_date_resets_occurred_at_to_midnight_of_the_new_date(self):
+        """A transaction edited to a different date has no new
+        time-of-day to offer either — occurred_at must follow the date
+        change rather than keep stranding the old time on a new day."""
+        morning = timezone.make_aware(datetime.combine(TODAY, time_of_day(9, 0)))
+        txn = self._txn(TODAY, occurred_at=morning)
+
+        txn.date = TODAY - timedelta(days=1)
+        txn.save()
+
+        self.assertEqual(timezone.localtime(txn.occurred_at).date(), TODAY - timedelta(days=1))
+        self.assertEqual(timezone.localtime(txn.occurred_at).time(), time_of_day.min)
 
 
 class BudgetModelTests(TestCase):
@@ -1854,6 +1892,16 @@ class TryConvertToTransactionTests(TestCase):
         self.assertEqual(reloaded.transaction.transaction_type, "income")
         self.assertEqual(reloaded.transaction.user, self.user)
         self.assertEqual(reloaded.transaction.category, None)
+
+    def test_created_transaction_occurred_at_matches_the_push_received_at(self):
+        """occurred_at must carry the push's real timestamp, not just
+        midnight of its date — that's what lets same-day transactions
+        be ordered correctly (see TransactionOrderingTests)."""
+        push = self._push(body="+5₴ Зарахування переказу\nКомісія 0.03₴\nБал. 100₴")
+        try_convert_to_transaction(push)
+
+        reloaded = BankPush.objects.get(pk=push.pk)
+        self.assertEqual(reloaded.transaction.occurred_at, push.received_at)
 
     def test_recognized_grocery_purchase_is_auto_categorized_as_food(self):
         """End-to-end version of the parser-level guess_category() tests:

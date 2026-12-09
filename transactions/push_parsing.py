@@ -261,6 +261,7 @@ def try_convert_to_transaction(push: BankPush) -> None:
                 transaction_type=parsed.transaction_type,
                 amount=parsed.amount,
                 date=push.received_at.date(),
+                occurred_at=push.received_at,  # real timestamp, not just midnight-of-date
                 description=parsed.description,
                 category=parsed.category,  # guess_category() — None лишає "Uncategorized"
             )
