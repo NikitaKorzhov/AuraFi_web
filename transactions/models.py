@@ -67,7 +67,15 @@ class Transaction(models.Model):
     class Meta:
         verbose_name = "Transaction"
         verbose_name_plural = "Transactions"
-        ordering = ["-date"]
+        # "-date" alone ties on same-day transactions (common: several
+        # bank pushes in one day), and Postgres gives no guarantee on
+        # the order of tied rows without an explicit tiebreaker — "-date"
+        # on its own can reorder those on every query. "-created_at"
+        # breaks the tie using true insertion order, which matches real
+        # chronology for push-derived transactions (created in
+        # received_at order) and leaves manual entries exactly where
+        # their explicit `date` already puts them.
+        ordering = ["-date", "-created_at"]
         indexes = [
             models.Index(fields=["user", "-date"]),
             models.Index(fields=["transaction_type"]),

@@ -37,6 +37,46 @@ TODAY = date.today()
 LAST_YEAR = date(TODAY.year - 1, TODAY.month, 1)
 
 
+class TransactionOrderingTests(TestCase):
+    """Default ordering must be fully chronological, including
+    same-day transactions — "-date" alone ties on same-day rows, and
+    Postgres gives no guarantee on tied-row order without an explicit
+    tiebreaker (confirmed on prod: 8 transactions sharing one date)."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+
+    def _txn(self, on_date, **overrides):
+        defaults = {
+            "user": self.user, "transaction_type": "expense",
+            "amount": Decimal("1.00"), "date": on_date, "description": "",
+        }
+        defaults.update(overrides)
+        return Transaction.objects.create(**defaults)
+
+    def test_same_day_transactions_are_ordered_newest_created_first(self):
+        first = self._txn(TODAY, description="first")
+        second = self._txn(TODAY, description="second")
+        third = self._txn(TODAY, description="third")
+
+        ordered = list(Transaction.objects.filter(user=self.user))
+
+        self.assertEqual(ordered, [third, second, first])
+
+    def test_different_dates_still_sort_by_date_before_created_at(self):
+        """A manual entry backdated to an earlier date must sort under
+        that date, never ahead of same-day transactions just because it
+        was created later (real prod case: a manual 92000₴ entry dated
+        2026-12-04, created after push-derived transactions dated
+        2026-12-09)."""
+        older = self._txn(TODAY - timedelta(days=5), description="older")
+        newer = self._txn(TODAY, description="newer")
+
+        ordered = list(Transaction.objects.filter(user=self.user))
+
+        self.assertEqual(ordered, [newer, older])
+
+
 class BudgetModelTests(TestCase):
     """Budget.get_spent() / is_deferred() — the period-type logic
     (monthly/yearly/permanent) found 2 real bugs during manual testing,
