@@ -22,6 +22,7 @@ from .models import (
     Transaction,
     TrustedBank,
 )
+from .push_parsing import parse_monobank, parse_privatbank, try_parse_push
 
 TODAY = date.today()
 LAST_YEAR = date(TODAY.year - 1, TODAY.month, 1)
@@ -1433,3 +1434,195 @@ class BankPushTransactionLinkTests(TestCase):
 
         reloaded = BankPush.objects.get(pk=push.pk)
         self.assertEqual(reloaded.parse_note, "balance unchanged — likely a duplicate push")
+
+
+class PrivatBankParserTests(TestCase):
+    """parse_privatbank() — direct unit tests against the module
+    function (not through the API). Real production examples replayed
+    verbatim, see docs/push_to_transaction_parser_plan.md. The parser
+    functions only read attributes off `push` and never save it, so an
+    unsaved in-memory BankPush is enough here — no idempotency_key
+    needed for these tests."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+
+    def _push(self, body, title=""):
+        return BankPush(user=self.user, app_package="ua.privatbank.ap24", title=title, body=body)
+
+    def test_credit_with_fee_nets_out_the_fee(self):
+        """Real prod example (push id=13): +5₴ transfer, 0.03₴ fee —
+        the actual amount credited is 4.97, not 5."""
+        push = self._push(
+            "+5₴ Зарахування переказу: від NIKITA KORZHOV\n5*00 11:35\nКомісія 0.03₴\nБал. 3 278.23₴"
+        )
+        parsed = parse_privatbank(push)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.amount, Decimal("4.97"))
+        self.assertEqual(parsed.transaction_type, "income")
+
+    def test_credit_without_a_fee_line_keeps_the_full_amount(self):
+        push = self._push("+5₴ Зарахування переказу: від NIKITA KORZHOV\nБал. 100₴")
+        parsed = parse_privatbank(push)
+        self.assertEqual(parsed.amount, Decimal("5"))
+        self.assertEqual(parsed.transaction_type, "income")
+
+    def test_fee_greater_than_the_amount_is_not_a_transaction(self):
+        push = self._push("+0.01₴ Зарахування\nКомісія 0.05₴\nБал. 100₴")
+        self.assertIsNone(parse_privatbank(push))
+
+    def test_fee_equal_to_the_amount_is_not_a_transaction(self):
+        push = self._push("+5₴ Зарахування\nКомісія 5₴\nБал. 100₴")
+        self.assertIsNone(parse_privatbank(push))
+
+    def test_debit_with_a_fee_line_ignores_the_fee(self):
+        """User explicitly scoped the fee adjustment to credits only —
+        a debit's displayed amount is left untouched even if a fee line
+        happens to be present."""
+        push = self._push("-10₴ Оплата\nКомісія 1₴\nБал. 90₴")
+        parsed = parse_privatbank(push)
+        self.assertEqual(parsed.amount, Decimal("10"))
+        self.assertEqual(parsed.transaction_type, "expense")
+
+    def test_reminder_without_an_amount_is_not_a_transaction(self):
+        """Real prod example (push id=15) — no sign, no amount."""
+        push = self._push("Незабаром буде списано автоплатежі")
+        self.assertIsNone(parse_privatbank(push))
+
+    def test_description_is_the_first_line_of_the_body(self):
+        push = self._push("+5₴ Зарахування переказу: від NIKITA KORZHOV\nКомісія 0.03₴\nБал. 100₴")
+        parsed = parse_privatbank(push)
+        self.assertEqual(parsed.description, "+5₴ Зарахування переказу: від NIKITA KORZHOV")
+
+
+class MonobankParserTests(TestCase):
+    """parse_monobank() — direct unit tests. Uses the exact production
+    sequence (id=9,10,11,12) that originally exposed the "duplicate
+    becomes a fake expense" bug — see docs/push_to_transaction_parser_plan.md.
+
+    Note on concurrency: the plan's select_for_update() fix targets a
+    real race condition under Postgres (production). SQLite — what
+    these tests run against — reports has_select_for_update=False and
+    serializes all writes at the whole-database level regardless, so a
+    thread-based test here could pass for the wrong reason (SQLite's
+    own global lock, not the row lock) and give a false sense of
+    coverage. The sequential regression test below (replaying the
+    exact production data) is what actually matters and is backend
+    independent; the row-lock itself is verified by code review and
+    will only truly bite in production, on Postgres.
+    """
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+
+    def _push(self, title, body):
+        return BankPush(user=self.user, app_package="com.ftband.mono", title=title, body=body)
+
+    def test_first_push_from_a_new_card_has_no_baseline(self):
+        push = self._push("👈💳 10.00₴", "516874******5500\nБаланс 12 065.09₴ 🐇")
+        self.assertIsNone(parse_monobank(push))
+        snapshot = AccountBalanceSnapshot.objects.get(user=self.user, app_package="com.ftband.mono")
+        self.assertEqual(snapshot.balance, Decimal("12065.09"))
+
+    def test_push_with_decreased_balance_is_an_expense(self):
+        AccountBalanceSnapshot.objects.create(
+            user=self.user, app_package="com.ftband.mono",
+            account_hint="516874******5500", balance=Decimal("12065.09"),
+        )
+        push = self._push("👈💳 5.00₴", "516874******5500\nБаланс 12 060.09₴ 🐇")
+        parsed = parse_monobank(push)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.transaction_type, "expense")
+        self.assertEqual(parsed.amount, Decimal("5.00"))
+
+    def test_push_with_increased_balance_is_income(self):
+        AccountBalanceSnapshot.objects.create(
+            user=self.user, app_package="com.ftband.mono",
+            account_hint="516874******5500", balance=Decimal("100"),
+        )
+        push = self._push("👈💳 20.00₴", "516874******5500\nБаланс 120.00₴ 🐇")
+        parsed = parse_monobank(push)
+        self.assertEqual(parsed.transaction_type, "income")
+        self.assertEqual(parsed.amount, Decimal("20.00"))
+
+    def test_duplicate_push_with_unchanged_balance_is_not_a_transaction(self):
+        """The core regression test for the critical bug from review:
+        the title emoji (👈💳) is identical regardless of direction, so
+        it can't disambiguate anything — but this duplicate reports the
+        SAME balance as the baseline, so it must be skipped entirely,
+        never misread as an "expense" by default."""
+        AccountBalanceSnapshot.objects.create(
+            user=self.user, app_package="com.ftband.mono",
+            account_hint="516874******5500", balance=Decimal("12065.09"),
+        )
+        push = self._push("👈💳 10.00₴", "516874******5500\nБаланс 12 065.09₴ 🐇")
+        self.assertIsNone(parse_monobank(push))
+        snapshot = AccountBalanceSnapshot.objects.get(user=self.user, app_package="com.ftband.mono")
+        self.assertEqual(snapshot.balance, Decimal("12065.09"))  # не "оновилось в нікуди"
+
+    def test_real_production_sequence_id_9_10_11_12(self):
+        """Replays the exact 4 real Monobank pushes found on the prod
+        database, in order, through the full parser — exactly one real
+        expense (5.00₴) must come out, not three fictitious ones."""
+        results = [
+            parse_monobank(self._push("👈💳 10.00₴", "516874******5500\nБаланс 12 065.09₴ 🐇")),  # id 9
+            parse_monobank(self._push("👈💳 10.00₴", "516874******5500\nБаланс 12 065.09₴ 🐇")),  # id 10 (dup of 9)
+            parse_monobank(self._push("👈💳 5.00₴", "516874******5500\nБаланс 12 060.09₴ 🐇")),   # id 11
+            parse_monobank(self._push("👈💳 5.00₴", "516874******5500\nБаланс 12 060.09₴ 🐇")),   # id 12 (dup of 11)
+        ]
+        self.assertIsNone(results[0])  # no baseline yet
+        self.assertIsNone(results[1])  # duplicate — balance unchanged
+        self.assertIsNotNone(results[2])
+        self.assertEqual(results[2].transaction_type, "expense")
+        self.assertEqual(results[2].amount, Decimal("5.00"))
+        self.assertIsNone(results[3])  # duplicate — balance unchanged
+
+    def test_two_different_cards_are_diffed_independently(self):
+        push_card_a = self._push("👈💳 10.00₴", "516874******5500\nБаланс 100₴ 🐇")
+        push_card_b = self._push("👈💳 20.00₴", "444455******9999\nБаланс 200₴ 🐇")
+        self.assertIsNone(parse_monobank(push_card_a))  # baseline for card A
+        self.assertIsNone(parse_monobank(push_card_b))  # baseline for card B
+        self.assertEqual(
+            AccountBalanceSnapshot.objects.filter(user=self.user, app_package="com.ftband.mono").count(), 2,
+        )
+
+    def test_missing_amount_in_title_is_not_a_transaction(self):
+        push = self._push("Monobank news", "516874******5500\nБаланс 100₴")
+        self.assertIsNone(parse_monobank(push))
+
+    def test_missing_balance_in_body_is_not_a_transaction(self):
+        push = self._push("👈💳 10.00₴", "no balance info here")
+        self.assertIsNone(parse_monobank(push))
+
+
+class PushParserRegistryTests(TestCase):
+    """try_parse_push() — routes to the right bank parser by app_package."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+
+    def test_routes_to_privatbank_parser(self):
+        push = BankPush(
+            user=self.user, app_package="ua.privatbank.ap24", title="Privat24",
+            body="+5₴ Зарахування\nБал. 100₴",
+        )
+        parsed = try_parse_push(push)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.transaction_type, "income")
+
+    def test_routes_to_monobank_parser(self):
+        push = BankPush(
+            user=self.user, app_package="com.ftband.mono", title="👈💳 10.00₴",
+            body="516874******5500\nБаланс 100₴",
+        )
+        # First push for this card is always None (no baseline) — this
+        # still proves routing worked, by checking the Monobank-specific
+        # side effect (the balance snapshot) got created.
+        self.assertIsNone(try_parse_push(push))
+        self.assertTrue(
+            AccountBalanceSnapshot.objects.filter(user=self.user, app_package="com.ftband.mono").exists()
+        )
+
+    def test_unknown_app_package_returns_none(self):
+        push = BankPush(user=self.user, app_package="com.whatsapp", title="x", body="y")
+        self.assertIsNone(try_parse_push(push))
