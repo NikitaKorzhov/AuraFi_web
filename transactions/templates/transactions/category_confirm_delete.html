@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+
+{% block subnav %}{% include "transactions/_subnav.html" %}{% endblock %}
+
+{% block content %}
+    <p class="alert alert-warning">
+        Delete the category "<strong>{{ category.name }}</strong>" ({{ category.get_category_type_display }})?
+        {% if affected_transactions %}
+            {{ affected_transactions }} transaction(s) using it will become "Uncategorized".
+        {% endif %}
+        {% if affected_budgets %}
+            {{ affected_budgets }} budget(s) using it will be deleted too.
+        {% endif %}
+    </p>
+
+    <div class="form-actions">
+        <form method="post">
+            {% csrf_token %}
+            <button type="submit" class="button danger">Yes, delete</button>
+        </form>
+        <a href="{% url 'transactions:category_list' %}" class="button secondary">Cancel</a>
+    </div>
+{% endblock %}

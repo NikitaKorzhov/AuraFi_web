@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+
+{% block subnav %}{% include "transactions/_subnav.html" %}{% endblock %}
+
+{% block content %}
+    <div class="list-toolbar">
+        <p class="muted" style="margin: 0;">Banks whose push notifications the phone app should forward.</p>
+        <a href="{% url 'transactions:trusted_bank_create' %}" class="button">+ New trusted bank</a>
+    </div>
+
+    {% if banks %}
+        <div class="table-wrap">
+            <table>
+                <tr>
+                    <th>Name</th>
+                    <th>Package</th>
+                    <th>Action</th>
+                </tr>
+                {% for bank in banks %}
+                    <tr>
+                        <td>{{ bank.name }}</td>
+                        <td>{{ bank.app_package }}</td>
+                        <td class="row-actions">
+                            <a href="{% url 'transactions:trusted_bank_update' bank.id %}">Edit</a>
+                            <a href="{% url 'transactions:trusted_bank_delete' bank.id %}" class="delete">Delete</a>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </table>
+        </div>
+    {% else %}
+        <p class="muted">No trusted banks yet.</p>
+    {% endif %}
+{% endblock %}

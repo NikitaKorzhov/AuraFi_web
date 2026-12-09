@@ -10,22 +10,38 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/4.2/ref/settings/
 """
 
+import os
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+load_dotenv(BASE_DIR / ".env")
 
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-9)cq+42%dat%9+0q4tzup*8t33$zauvx!wqjye9txeks-nvtxt'
+# Falls back to the original dev-only key so nothing changes for local
+# development; production sets SECRET_KEY in .env (see deploy/).
+SECRET_KEY = os.environ.get(
+    "DJANGO_SECRET_KEY",
+    'django-insecure-9)cq+42%dat%9+0q4tzup*8t33$zauvx!wqjye9txeks-nvtxt',
+)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = os.environ.get("DJANGO_DEBUG", "True") == "True"
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = [h for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if h]
+CSRF_TRUSTED_ORIGINS = [f"https://{h}" for h in ALLOWED_HOSTS]
+
+# Behind an nginx reverse proxy that terminates TLS: without this, Django
+# sees every request as plain HTTP (CSRF's same-origin check then expects
+# an "http://..." Origin, which the browser never sends over HTTPS).
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 
 # Application definition
@@ -38,9 +54,40 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'django.contrib.humanize',
+    'rest_framework',
+    'rest_framework.authtoken',
+    'drf_spectacular',
     'core',
     'transactions',
 ]
+
+REST_FRAMEWORK = {
+    "DEFAULT_THROTTLE_RATES": {
+        "login": "5/min",
+    },
+    # ДЗ 45, Частина 4: OpenAPI schema generation for Swagger (see
+    # SPECTACULAR_SETTINGS below and the /api/schema/ + /api/docs/
+    # routes in aurafi_web/urls.py).
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "AuraFi API",
+    "DESCRIPTION": "Token-authenticated API the AuraFi phone app uses to log in, "
+                    "report its liveness ping, and forward bank push notifications "
+                    "to be turned into transactions.",
+    "VERSION": "1.0.0",
+    # Schema/Swagger UI are served under /api/, alongside the API itself —
+    # without this they'd otherwise also appear as (undocumented) paths
+    # inside their own generated schema.
+    "SERVE_INCLUDE_SCHEMA": False,
+}
+
+# Contract with the phone app's push-forwarding service: how often it's
+# expected to call POST /api/ping/, and how long without one before new
+# pushes get flagged is_stale=True (see transactions/api_views.py).
+PUSH_PING_INTERVAL_SECONDS = int(os.environ.get("PUSH_PING_INTERVAL_SECONDS", "300"))
+PUSH_PING_TIMEOUT_SECONDS = int(os.environ.get("PUSH_PING_TIMEOUT_SECONDS", "600"))
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
@@ -53,6 +100,9 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = 'aurafi_web.urls'
+
+LOGIN_URL = 'login'
+LOGIN_REDIRECT_URL = 'transactions:home'
 
 TEMPLATES = [
     {
@@ -76,12 +126,24 @@ WSGI_APPLICATION = 'aurafi_web.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/4.2/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+if os.environ.get("DB_NAME"):
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': os.environ["DB_NAME"],
+            'USER': os.environ.get("DB_USER", "aurafi"),
+            'PASSWORD': os.environ.get("DB_PASSWORD", ""),
+            'HOST': os.environ.get("DB_HOST", "localhost"),
+            'PORT': os.environ.get("DB_PORT", "5432"),
+        }
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
+    }
 
 
 # Password validation
@@ -120,6 +182,7 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
+STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/4.2/ref/settings/#default-auto-field

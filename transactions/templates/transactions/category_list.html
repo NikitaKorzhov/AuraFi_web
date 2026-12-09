@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block subnav %}{% include "transactions/_subnav.html" %}{% endblock %}
+
+{% block content %}
+    <div class="list-toolbar">
+        <p class="muted" style="margin: 0;">Income and expenses each keep their own category list.</p>
+        <a href="{% url 'transactions:category_create' %}" class="button">+ New category</a>
+    </div>
+
+    <h2>Income categories</h2>
+    {% if income_categories %}
+        <div class="table-wrap">
+            <table>
+                <tr>
+                    <th>Name</th>
+                    <th>Icon</th>
+                    <th>Action</th>
+                </tr>
+                {% for category in income_categories %}
+                    <tr>
+                        <td>{{ category.name }}</td>
+                        <td>{{ category.icon }}</td>
+                        <td class="row-actions">
+                            <a href="{% url 'transactions:category_update' category.id %}">Edit</a>
+                            <a href="{% url 'transactions:category_delete' category.id %}" class="delete">Delete</a>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </table>
+        </div>
+    {% else %}
+        <p class="muted">No income categories yet.</p>
+    {% endif %}
+
+    <h2>Expense categories</h2>
+    {% if expense_categories %}
+        <div class="table-wrap">
+            <table>
+                <tr>
+                    <th>Name</th>
+                    <th>Icon</th>
+                    <th>Action</th>
+                </tr>
+                {% for category in expense_categories %}
+                    <tr>
+                        <td>{{ category.name }}</td>
+                        <td>{{ category.icon }}</td>
+                        <td class="row-actions">
+                            <a href="{% url 'transactions:category_update' category.id %}">Edit</a>
+                            <a href="{% url 'transactions:category_delete' category.id %}" class="delete">Delete</a>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </table>
+        </div>
+    {% else %}
+        <p class="muted">No expense categories yet.</p>
+    {% endif %}
+{% endblock %}
