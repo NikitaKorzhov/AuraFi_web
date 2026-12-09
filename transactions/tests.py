@@ -1774,6 +1774,25 @@ class TryConvertToTransactionTests(TestCase):
         self.assertIn("parser error", reloaded.parse_note)
         self.assertIn("boom", reloaded.parse_note)
 
+    def test_very_long_exception_message_is_truncated_to_fit_the_column(self):
+        """Regression test for critical fix #2: parse_note is
+        CharField(max_length=255). SQLite (this test's DB) doesn't
+        enforce that at the DB level, but Postgres (production) raises
+        StringDataRightTruncation on an overlong value — the very
+        safety net meant to survive "whatever goes wrong" would itself
+        crash on prod if a caught exception's message happens to be
+        long. Confirmed to be exactly 255 chars here, not "roughly"."""
+        push = self._push()
+        long_message = "x" * 500
+
+        with patch("transactions.push_parsing.try_parse_push", side_effect=RuntimeError(long_message)):
+            try_convert_to_transaction(push)
+
+        reloaded = BankPush.objects.get(pk=push.pk)
+        self.assertIsNone(reloaded.transaction)
+        self.assertEqual(len(reloaded.parse_note), 255)
+        self.assertTrue(reloaded.parse_note.startswith("parser error: "))
+
     def test_transaction_validation_error_does_not_lose_the_push(self):
         """Regression test for critical fix #1, the other half: even if
         a parser returns an amount Transaction.clean() rejects (e.g. an

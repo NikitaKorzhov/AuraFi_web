@@ -399,76 +399,97 @@ PrivatBank-пушу (ідентичний текст, інший `idempotency_ke
 сумою. Тому перед будь-яким парсингом — загальна, незалежна від банку
 перевірка "чи вже є пуш з таким самим вмістом і транзакцією поруч":
 
+**Виправлено під час консолідованого ревʼю всіх 4 комітів разом:
+Шар 1 сам потребував `select_for_update()`, і не лише на час
+перевірки.** `select_for_update()` із п.3.1 рятує конкурентність лише
+для Monobank (снапшот балансу). Сам Шар 1 — звичайний `SELECT` без
+жодного блокування; для PrivatBank (чистий текстовий парсер, без
+спільного стану) два паралельні запити з однаковим дублі-контентом
+(точно той сценарій, що вже стався з Mono на проді) могли одночасно
+не побачити транзакцію одне одного й обидва створити власну. Крім
+того, `except Exception`/`except ValidationError`, перехоплені
+**всередині** `atomic()`-блоку, що тримає лок, ризикують тим самим
+`mark_for_rollback_on_error`, який уже виправляли для основного
+збереження пушу (коміт 4) — тому виняток свідомо **не** перехоплюється
+всередині locked-блоку, а проходить крізь нього назовні.
+
 ```python
 from datetime import timedelta
 
 from django.core.exceptions import ValidationError
-from django.utils import timezone
+from django.db import transaction as db_transaction
 
 DUPLICATE_CONTENT_WINDOW_SECONDS = 10
+_PARSE_NOTE_MAX_LENGTH = 255  # має збігатися з BankPush.parse_note.max_length
 
 
-def _try_convert_to_transaction(push):
+def try_convert_to_transaction(push):
     if push.is_untrusted_source:
         return
 
-    # Шар 1 (загальний, для БУДЬ-ЯКОГО банку): той самий вміст від
-    # того самого користувача й пакету за останні кілька секунд, що
-    # вже має транзакцію, — це дублікат одного реального повідомлення,
-    # а не друга реальна подія. Прив'язуємо до тієї ж транзакції,
-    # замість створення нової.
     window_start = push.received_at - timedelta(seconds=DUPLICATE_CONTENT_WINDOW_SECONDS)
-    duplicate_of = (
-        BankPush.objects.filter(
-            user=push.user,
-            app_package=push.app_package,
-            title=push.title,
-            body=push.body,
-            transaction__isnull=False,
-            received_at__gte=window_start,
-            received_at__lte=push.received_at,
-        )
-        .exclude(pk=push.pk)
-        .order_by("received_at")
-        .first()
-    )
-    if duplicate_of is not None:
-        BankPush.objects.filter(pk=push.pk).update(
-            transaction=duplicate_of.transaction,
-            parse_note=f"duplicate content of push #{duplicate_of.pk}; linked to its transaction",
-        )
-        return
-
-    # Шар 2 (специфічний для банку, напр. діфф балансу для Monobank —
-    # п.3.1) — тут може прилетіти будь-який виняток з парсера, який
-    # НЕ МАЄ права зіпсувати вже збережений пуш (саме тому цей виклик
-    # обгорнутий, а не йому довіряємо мовчки).
-    try:
-        parsed = try_parse_push(push)
-    except Exception as exc:
-        BankPush.objects.filter(pk=push.pk).update(parse_note=f"parser error: {exc}")
-        return
-
-    if parsed is None:
-        return
 
     try:
-        txn = Transaction.objects.create(
-            user=push.user,
-            transaction_type=parsed.transaction_type,
-            amount=parsed.amount,
-            date=push.received_at.date(),
-            description=parsed.description,
-            category=None,  # "Uncategorized" — користувач докатегоризує сам
-        )
+        with db_transaction.atomic():
+            # Шар 1 (загальний, для БУДЬ-ЯКОГО банку): лочимо весь
+            # набір "братів" з однаковим вмістом — включно з тими, що
+            # ще НЕ мають транзакції (обидва дублікати вже є
+            # збереженими рядками до цього виклику — гарантія коміту
+            # 3). Лок тримається до кінця блоку, не лише на час
+            # перевірки: другий конкурентний виклик блокується, доки
+            # перший не закомітить свій transaction_id, і бачить уже
+            # актуальний стан замість створення дубля.
+            candidates = list(
+                BankPush.objects.select_for_update()
+                .filter(
+                    user=push.user,
+                    app_package=push.app_package,
+                    title=push.title,
+                    body=push.body,
+                    received_at__gte=window_start,
+                    received_at__lte=push.received_at,
+                )
+                .exclude(pk=push.pk)
+                .order_by("received_at")
+            )
+            duplicate_of = next((c for c in candidates if c.transaction_id is not None), None)
+            if duplicate_of is not None:
+                BankPush.objects.filter(pk=push.pk).update(
+                    transaction=duplicate_of.transaction_id,
+                    parse_note=_truncate(
+                        f"duplicate content of push #{duplicate_of.pk}; linked to its transaction"
+                    ),
+                )
+                return
+
+            # Шар 2 (специфічний для банку) — виняток свідомо НЕ
+            # перехоплюється тут: нехай чисто розгорне цей locked
+            # atomic()-блок і впаде в except нижче, поза ним.
+            parsed = try_parse_push(push)
+            if parsed is None:
+                return
+
+            txn = Transaction.objects.create(
+                user=push.user,
+                transaction_type=parsed.transaction_type,
+                amount=parsed.amount,
+                date=push.received_at.date(),
+                description=parsed.description,
+                category=None,  # "Uncategorized" — користувач докатегоризує сам
+            )
+            BankPush.objects.filter(pk=push.pk).update(transaction=txn)
     except ValidationError as exc:
-        # Останній рубіж — п.3.1 уже відсікає amount<=0 для обох банків,
-        # але якщо колись з'явиться третій банк-парсер без цієї перевірки,
-        # помилка тут лише залишає пуш нерозпарсеним, а НЕ ламає його.
-        BankPush.objects.filter(pk=push.pk).update(parse_note=f"validation failed: {exc}")
-        return
+        BankPush.objects.filter(pk=push.pk).update(parse_note=_truncate(f"validation failed: {exc}"))
+    except Exception as exc:
+        BankPush.objects.filter(pk=push.pk).update(parse_note=_truncate(f"parser error: {exc}"))
 
-    BankPush.objects.filter(pk=push.pk).update(transaction=txn)
+
+def _truncate(note):
+    # SQLite (dev/test) не перевіряє довжину CharField на рівні БД,
+    # але Postgres (прод) кидає StringDataRightTruncation на рядку,
+    # довшому за VARCHAR(255) — сам "запобіжник" зламав би себе на
+    # проді, якщо повідомлення винятку виявиться довгим.
+    return note[:_PARSE_NOTE_MAX_LENGTH]
 ```
 
 `category=None` — цілком валідно (`Transaction.category` вже
