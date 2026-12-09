@@ -1053,6 +1053,175 @@ class BankPushIntakeAPITests(TestCase):
         self.assertEqual(response.status_code, 405)
 
 
+class BankPushNestedTransactionSerializationTests(TestCase):
+    """ДЗ 45, Частина 3 ("вкладена серіалізація"): `BankPush.transaction`
+    is a ForeignKey, and a plain ModelSerializer would render it as just
+    the related row's id. BankPushSerializer instead nests
+    LinkedTransactionSerializer so the client gets the transaction's
+    actual amount/type/category/description in the same response."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.token = Token.objects.create(user=self.user)
+        TrustedBank.objects.create(name="PrivatBank", app_package="ua.privatbank.ap24")
+        TrustedBank.objects.create(name="Monobank", app_package="com.ftband.mono")
+        self.pushes_url = reverse("bank-push-list-create")
+
+    @staticmethod
+    def _auth(token):
+        return {"HTTP_AUTHORIZATION": f"Token {token.key}"}
+
+    def test_push_without_a_transaction_has_transaction_null(self):
+        response = self.client.post(
+            self.pushes_url,
+            {
+                "app_package": "ua.privatbank.ap24", "title": "Privat24",
+                "body": "Незабаром буде списано автоплатежі", "idempotency_key": "k1",
+            },
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNone(response.json()["transaction"])
+
+    def test_converted_push_nests_the_full_transaction_not_just_its_id(self):
+        food = Category.objects.get(name="Food")
+        response = self.client.post(
+            self.pushes_url,
+            {
+                "app_package": "com.ftband.mono", "title": "🍞 1 707.39₴",
+                "body": "Фора\nБаланс 10 352.70₴ 🐇", "idempotency_key": "k1",
+            },
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNone(response.json()["transaction"])  # first push: baseline balance only
+
+        response = self.client.post(
+            self.pushes_url,
+            {
+                "app_package": "com.ftband.mono", "title": "🍞 50.00₴",
+                "body": "Фора\nБаланс 10 302.70₴ 🐇", "idempotency_key": "k2",
+            },
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 201)
+        nested = response.json()["transaction"]
+
+        txn = Transaction.objects.get(pk=nested["id"])
+        self.assertEqual(nested["transaction_type"], "expense")
+        self.assertEqual(nested["amount"], "50.00")
+        self.assertEqual(nested["category"], food.name)
+        self.assertEqual(nested["description"], "Фора")
+        self.assertEqual(txn.category, food)
+
+    def test_get_list_also_nests_the_transaction(self):
+        self.client.post(
+            self.pushes_url,
+            {
+                "app_package": "ua.privatbank.ap24", "title": "Privat24",
+                "body": "+5₴ Зарахування\nБал. 100₴", "idempotency_key": "k1",
+            },
+            **self._auth(self.token),
+        )
+
+        response = self.client.get(self.pushes_url, **self._auth(self.token))
+
+        self.assertEqual(response.status_code, 200)
+        [push_data] = response.json()
+        self.assertIsInstance(push_data["transaction"], dict)
+        self.assertEqual(push_data["transaction"]["amount"], "5.00")
+
+
+class StatisticsAPITests(TestCase):
+    """ДЗ 45, додаткове завдання: `GET /api/statistics/`."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+        self.token = Token.objects.create(user=self.user)
+        self.food, _ = Category.objects.get_or_create(name="Food", category_type="expense")
+        self.statistics_url = reverse("api-statistics")
+
+    @staticmethod
+    def _auth(token):
+        return {"HTTP_AUTHORIZATION": f"Token {token.key}"}
+
+    def test_requires_authentication(self):
+        response = self.client.get(self.statistics_url)
+        self.assertEqual(response.status_code, 401)
+
+    def test_counts_and_totals_for_the_current_user(self):
+        Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("100.00"), date=TODAY,
+        )
+        Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("30.00"), date=TODAY, category=self.food,
+        )
+        Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("20.00"), date=TODAY,
+        )
+        txn = Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("10.00"), date=TODAY, category=self.food,
+        )
+        BankPush.objects.create(
+            user=self.user, app_package="x", title="t", body="b",
+            idempotency_key="k1", transaction=txn,
+        )
+        BankPush.objects.create(user=self.user, app_package="x", title="t", body="b2", idempotency_key="k2")
+        TrustedBank.objects.create(name="PrivatBank", app_package="ua.privatbank.ap24")
+
+        response = self.client.get(self.statistics_url, **self._auth(self.token))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "transactions": 4,
+            "income_transactions": 1,
+            "expense_transactions": 3,
+            "total_income": "100.00",
+            "total_expense": "60.00",
+            "categorized_transactions": 2,
+            "uncategorized_transactions": 2,
+            "bank_pushes": 2,
+            "converted_pushes": 1,
+            "trusted_banks": 1,
+        })
+
+    def test_scoped_to_the_authenticated_user_only(self):
+        Transaction.objects.create(
+            user=self.other_user, transaction_type="income", amount=Decimal("999.00"), date=TODAY,
+        )
+        response = self.client.get(self.statistics_url, **self._auth(self.token))
+        self.assertEqual(response.json()["transactions"], 0)
+
+    def test_no_transactions_yet_returns_zeroes_not_an_error(self):
+        response = self.client.get(self.statistics_url, **self._auth(self.token))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["total_income"], "0.00")
+        self.assertEqual(response.json()["total_expense"], "0.00")
+
+
+class SwaggerDocumentationTests(TestCase):
+    """ДЗ 45, Частина 4-5: OpenAPI schema + Swagger UI must actually be
+    reachable, and the schema must mention the project's own endpoints
+    (not just load an empty/broken page)."""
+
+    def test_schema_endpoint_is_reachable(self):
+        response = self.client.get(reverse("schema"))
+        self.assertEqual(response.status_code, 200)
+
+    def test_swagger_ui_is_reachable(self):
+        response = self.client.get(reverse("swagger-ui"))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"swagger-ui", response.content.lower())
+
+    def test_schema_describes_the_pushes_and_statistics_endpoints(self):
+        # SpectacularAPIView defaults to a YAML content type; ask for JSON
+        # explicitly so the test body can just use .json().
+        schema = self.client.get(reverse("schema"), {"format": "json"}).json()
+        self.assertIn("/api/pushes/", schema["paths"])
+        self.assertIn("/api/statistics/", schema["paths"])
+
+
 class BankPushesPageTests(TestCase):
     """GET /app/pushes/ — the human-facing table a logged-in user reads,
     as opposed to the phone-facing /api/pushes/ above."""
@@ -2192,7 +2361,12 @@ class BankPushAPITriggersConversionTests(TestCase):
         # serializer.instance on its own — without an explicit
         # refresh_from_db() in the view, this would show null here even
         # though the DB row (checked above) is correct.
-        self.assertEqual(response.json()["transaction"], push.transaction_id)
+        #
+        # Nested serialization (ДЗ 45, Частина 3): `transaction` is the
+        # embedded LinkedTransactionSerializer, not just the row's id.
+        self.assertEqual(response.json()["transaction"]["id"], push.transaction_id)
+        self.assertEqual(response.json()["transaction"]["amount"], "4.97")
+        self.assertEqual(response.json()["transaction"]["transaction_type"], "income")
 
     def test_post_for_an_unrecognized_pattern_still_succeeds_without_a_transaction(self):
         response = self.client.post(

@@ -17,6 +17,7 @@ Including another URLconf
 from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
+from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 admin.site.site_header = "AuraFi Administration"
 admin.site.site_title = "AuraFi Admin"
@@ -40,4 +41,8 @@ urlpatterns = [
     path('', include('core.urls')),
     path('app/', include('transactions.urls')),
     path('api/', include('transactions.api_urls')),
+    # ДЗ 45, Частина 4: OpenAPI schema + Swagger UI (drf-spectacular).
+    # Routes/names follow the lesson's own convention exactly.
+    path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
+    path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
 ]

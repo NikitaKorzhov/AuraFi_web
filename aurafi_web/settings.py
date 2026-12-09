@@ -56,6 +56,7 @@ INSTALLED_APPS = [
     'django.contrib.humanize',
     'rest_framework',
     'rest_framework.authtoken',
+    'drf_spectacular',
     'core',
     'transactions',
 ]
@@ -64,6 +65,22 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "login": "5/min",
     },
+    # ДЗ 45, Частина 4: OpenAPI schema generation for Swagger (see
+    # SPECTACULAR_SETTINGS below and the /api/schema/ + /api/docs/
+    # routes in aurafi_web/urls.py).
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "AuraFi API",
+    "DESCRIPTION": "Token-authenticated API the AuraFi phone app uses to log in, "
+                    "report its liveness ping, and forward bank push notifications "
+                    "to be turned into transactions.",
+    "VERSION": "1.0.0",
+    # Schema/Swagger UI are served under /api/, alongside the API itself —
+    # without this they'd otherwise also appear as (undocumented) paths
+    # inside their own generated schema.
+    "SERVE_INCLUDE_SCHEMA": False,
 }
 
 # Contract with the phone app's push-forwarding service: how often it's
