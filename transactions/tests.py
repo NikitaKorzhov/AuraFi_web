@@ -6,6 +6,7 @@ from unittest.mock import patch
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
+from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import Client, TestCase
 from django.urls import reverse
@@ -22,7 +23,13 @@ from .models import (
     Transaction,
     TrustedBank,
 )
-from .push_parsing import parse_monobank, parse_privatbank, try_parse_push
+from .push_parsing import (
+    ParsedPush,
+    parse_monobank,
+    parse_privatbank,
+    try_convert_to_transaction,
+    try_parse_push,
+)
 
 TODAY = date.today()
 LAST_YEAR = date(TODAY.year - 1, TODAY.month, 1)
@@ -1387,7 +1394,7 @@ class BankPushTransactionLinkTests(TestCase):
         reloaded = BankPush.objects.get(pk=push.pk)
         self.assertEqual(reloaded.transaction_id, txn.id)
 
-    def test_transaction_exposes_its_source_push(self):
+    def test_transaction_exposes_its_source_pushes(self):
         push = BankPush.objects.create(user=self.user, body="+5₴ ...", idempotency_key="k1")
         txn = Transaction.objects.create(
             user=self.user, transaction_type="income", amount=Decimal("4.97"), date=date.today(),
@@ -1395,7 +1402,7 @@ class BankPushTransactionLinkTests(TestCase):
         push.transaction = txn
         push.save(update_fields=["transaction"])
 
-        self.assertEqual(Transaction.objects.get(pk=txn.pk).source_push, push)
+        self.assertEqual(list(Transaction.objects.get(pk=txn.pk).source_pushes.all()), [push])
 
     def test_deleting_the_linked_transaction_nulls_out_the_push_link(self):
         """on_delete=SET_NULL — deleting the Transaction must not delete
@@ -1413,8 +1420,11 @@ class BankPushTransactionLinkTests(TestCase):
         self.assertIsNone(reloaded.transaction)
         self.assertTrue(BankPush.objects.filter(pk=push.pk).exists())
 
-    def test_two_pushes_cannot_point_to_the_same_transaction(self):
-        """OneToOneField — one push, one transaction, not shared."""
+    def test_two_pushes_can_share_the_same_transaction(self):
+        """Plain ForeignKey, not OneToOneField — deliberately NOT unique.
+        A confirmed-duplicate push (commit 3's content-based dedup) must
+        be able to link to the SAME transaction as the push it
+        duplicates, without an IntegrityError."""
         push_a = BankPush.objects.create(user=self.user, body="a", idempotency_key="k1")
         push_b = BankPush.objects.create(user=self.user, body="b", idempotency_key="k2")
         txn = Transaction.objects.create(
@@ -1424,8 +1434,12 @@ class BankPushTransactionLinkTests(TestCase):
         push_a.save(update_fields=["transaction"])
 
         push_b.transaction = txn
-        with self.assertRaises(IntegrityError), transaction.atomic():
-            push_b.save(update_fields=["transaction"])
+        push_b.save(update_fields=["transaction"])  # must NOT raise
+
+        self.assertEqual(
+            set(Transaction.objects.get(pk=txn.pk).source_pushes.values_list("pk", flat=True)),
+            {push_a.pk, push_b.pk},
+        )
 
     def test_parse_note_stores_a_short_diagnostic(self):
         push = BankPush.objects.create(user=self.user, body="raw text", idempotency_key="k1")
@@ -1626,3 +1640,240 @@ class PushParserRegistryTests(TestCase):
     def test_unknown_app_package_returns_none(self):
         push = BankPush(user=self.user, app_package="com.whatsapp", title="x", body="y")
         self.assertIsNone(try_parse_push(push))
+
+
+class TryConvertToTransactionTests(TestCase):
+    """try_convert_to_transaction() — the orchestration function called
+    both by POST /api/pushes/ in real time and by the
+    `parse_pending_pushes` management command. Pushes are saved to the
+    DB here (unlike the parser-only tests above) because this function
+    reads/writes push.pk directly."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        TrustedBank.objects.create(name="PrivatBank", app_package="ua.privatbank.ap24")
+        TrustedBank.objects.create(name="Monobank", app_package="com.ftband.mono")
+
+    def _push(self, **overrides):
+        defaults = {
+            "user": self.user, "app_package": "ua.privatbank.ap24",
+            "title": "Privat24", "body": "+5₴ Зарахування\nБал. 100₴",
+            "idempotency_key": "k1", "is_untrusted_source": False,
+        }
+        defaults.update(overrides)
+        return BankPush.objects.create(**defaults)
+
+    def test_untrusted_source_push_is_never_converted(self):
+        push = self._push(is_untrusted_source=True)
+        try_convert_to_transaction(push)
+        self.assertIsNone(BankPush.objects.get(pk=push.pk).transaction)
+
+    def test_recognized_push_creates_and_links_a_transaction(self):
+        push = self._push(body="+5₴ Зарахування переказу\nКомісія 0.03₴\nБал. 100₴")
+        try_convert_to_transaction(push)
+
+        reloaded = BankPush.objects.get(pk=push.pk)
+        self.assertIsNotNone(reloaded.transaction)
+        self.assertEqual(reloaded.transaction.amount, Decimal("4.97"))
+        self.assertEqual(reloaded.transaction.transaction_type, "income")
+        self.assertEqual(reloaded.transaction.user, self.user)
+        self.assertEqual(reloaded.transaction.category, None)
+
+    def test_push_that_matches_no_pattern_is_left_unconverted_without_a_crash(self):
+        """Real prod example (push id=15) — a reminder, not a transaction."""
+        push = self._push(body="Незабаром буде списано автоплатежі")
+        try_convert_to_transaction(push)
+        self.assertIsNone(BankPush.objects.get(pk=push.pk).transaction)
+
+    def test_duplicate_content_within_the_window_links_to_the_existing_transaction(self):
+        first = self._push(idempotency_key="k1")
+        try_convert_to_transaction(first)
+        first_txn_id = BankPush.objects.get(pk=first.pk).transaction_id
+        self.assertIsNotNone(first_txn_id)
+
+        second = self._push(idempotency_key="k2")  # same user/app_package/title/body
+        try_convert_to_transaction(second)
+
+        reloaded_second = BankPush.objects.get(pk=second.pk)
+        self.assertEqual(reloaded_second.transaction_id, first_txn_id)
+        self.assertIn(f"push #{first.pk}", reloaded_second.parse_note)
+        # Only one real Transaction must exist — not two for one real event.
+        self.assertEqual(Transaction.objects.count(), 1)
+
+    def test_duplicate_content_outside_the_window_is_treated_as_a_new_transaction(self):
+        first = self._push(idempotency_key="k1")
+        try_convert_to_transaction(first)
+
+        second = self._push(idempotency_key="k2")
+        # Backdate the "first" push well outside the 10s window — auto_now_add
+        # ignores a value passed to .create(), so push it back after the fact.
+        old_received_at = second.received_at - timedelta(seconds=30)
+        BankPush.objects.filter(pk=first.pk).update(received_at=old_received_at)
+
+        try_convert_to_transaction(second)
+
+        self.assertEqual(Transaction.objects.count(), 2)
+
+    def test_parser_exception_does_not_lose_the_push(self):
+        """Regression test for critical fix #1: whatever goes wrong
+        inside the parser, the push itself must survive untouched."""
+        push = self._push()
+
+        with patch("transactions.push_parsing.try_parse_push", side_effect=RuntimeError("boom")):
+            try_convert_to_transaction(push)
+
+        reloaded = BankPush.objects.get(pk=push.pk)
+        self.assertIsNone(reloaded.transaction)
+        self.assertIn("parser error", reloaded.parse_note)
+        self.assertIn("boom", reloaded.parse_note)
+
+    def test_transaction_validation_error_does_not_lose_the_push(self):
+        """Regression test for critical fix #1, the other half: even if
+        a parser returns an amount Transaction.clean() rejects (e.g. an
+        expense over the 100,000 cap), the push survives, unconverted."""
+        push = self._push()
+        bogus_parsed = ParsedPush(amount=Decimal("200000"), transaction_type="expense", description="x")
+
+        with patch("transactions.push_parsing.try_parse_push", return_value=bogus_parsed):
+            try_convert_to_transaction(push)
+
+        reloaded = BankPush.objects.get(pk=push.pk)
+        self.assertIsNone(reloaded.transaction)
+        self.assertIn("validation failed", reloaded.parse_note)
+        self.assertEqual(Transaction.objects.count(), 0)
+
+
+class ParsePendingPushesCommandTests(TestCase):
+    """`manage.py parse_pending_pushes` — the backfill/periodic sweep,
+    same underlying function as the real-time path."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        TrustedBank.objects.create(name="PrivatBank", app_package="ua.privatbank.ap24")
+        TrustedBank.objects.create(name="Monobank", app_package="com.ftband.mono")
+
+    def test_converts_eligible_pushes(self):
+        BankPush.objects.create(
+            user=self.user, app_package="ua.privatbank.ap24", title="Privat24",
+            body="+5₴ Зарахування\nКомісія 0.03₴\nБал. 100₴", idempotency_key="k1",
+        )
+        call_command("parse_pending_pushes")
+
+        self.assertEqual(Transaction.objects.count(), 1)
+        self.assertEqual(Transaction.objects.first().amount, Decimal("4.97"))
+
+    def test_skips_untrusted_source_pushes(self):
+        BankPush.objects.create(
+            user=self.user, app_package="com.unknown.bank", title="x",
+            body="+5₴ Зарахування\nБал. 100₴", idempotency_key="k1", is_untrusted_source=True,
+        )
+        call_command("parse_pending_pushes")
+        self.assertEqual(Transaction.objects.count(), 0)
+
+    def test_rerunning_the_command_does_not_create_duplicate_transactions(self):
+        BankPush.objects.create(
+            user=self.user, app_package="ua.privatbank.ap24", title="Privat24",
+            body="+5₴ Зарахування\nБал. 100₴", idempotency_key="k1",
+        )
+        call_command("parse_pending_pushes")
+        call_command("parse_pending_pushes")
+
+        self.assertEqual(Transaction.objects.count(), 1)
+
+    def test_real_production_sequence_via_the_command(self):
+        """Replays the exact 4 real Monobank pushes from prod through
+        the management command end-to-end — exactly one real expense
+        must result, not three."""
+        pushes = []
+        for title, body in [
+            ("👈💳 10.00₴", "516874******5500\nБаланс 12 065.09₴ 🐇"),  # id 9
+            ("👈💳 10.00₴", "516874******5500\nБаланс 12 065.09₴ 🐇"),  # id 10, dup of 9
+            ("👈💳 5.00₴", "516874******5500\nБаланс 12 060.09₴ 🐇"),   # id 11
+            ("👈💳 5.00₴", "516874******5500\nБаланс 12 060.09₴ 🐇"),   # id 12, dup of 11
+        ]:
+            pushes.append(BankPush.objects.create(
+                user=self.user, app_package="com.ftband.mono", title=title, body=body,
+                idempotency_key=f"mono-{len(pushes)}",
+            ))
+            # Give each push a distinct, increasing received_at so the
+            # 10s duplicate-content window doesn't mask the balance-diff
+            # behaviour under test here (that's covered separately above).
+            BankPush.objects.filter(pk=pushes[-1].pk).update(
+                received_at=timezone.now() - timedelta(minutes=10 * (4 - len(pushes)))
+            )
+
+        call_command("parse_pending_pushes")
+
+        self.assertEqual(Transaction.objects.count(), 1)
+        txn = Transaction.objects.first()
+        self.assertEqual(txn.transaction_type, "expense")
+        self.assertEqual(txn.amount, Decimal("5.00"))
+
+
+class BankPushAPITriggersConversionTests(TestCase):
+    """POST /api/pushes/ — confirms the real-time path actually wires up
+    try_convert_to_transaction, on top of the pure-function tests above."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.token = Token.objects.create(user=self.user)
+        TrustedBank.objects.create(name="PrivatBank", app_package="ua.privatbank.ap24")
+        self.pushes_url = reverse("bank-push-list-create")
+
+    @staticmethod
+    def _auth(token):
+        return {"HTTP_AUTHORIZATION": f"Token {token.key}"}
+
+    def test_post_creates_a_linked_transaction_for_a_recognized_push(self):
+        response = self.client.post(
+            self.pushes_url,
+            {
+                "app_package": "ua.privatbank.ap24", "title": "Privat24",
+                "body": "+5₴ Зарахування\nКомісія 0.03₴\nБал. 100₴", "idempotency_key": "k1",
+            },
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 201)
+        push = BankPush.objects.get(idempotency_key="k1")
+        self.assertIsNotNone(push.transaction)
+        self.assertEqual(push.transaction.amount, Decimal("4.97"))
+
+    def test_post_for_an_unrecognized_pattern_still_succeeds_without_a_transaction(self):
+        response = self.client.post(
+            self.pushes_url,
+            {
+                "app_package": "ua.privatbank.ap24", "title": "Privat24",
+                "body": "Незабаром буде списано автоплатежі", "idempotency_key": "k1",
+            },
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 201)
+        push = BankPush.objects.get(idempotency_key="k1")
+        self.assertIsNone(push.transaction)
+
+    def test_post_for_an_untrusted_source_never_attempts_conversion(self):
+        response = self.client.post(
+            self.pushes_url,
+            {
+                "app_package": "com.totally.unknown", "title": "x",
+                "body": "+5₴ Зарахування\nБал. 100₴", "idempotency_key": "k1",
+            },
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 201)
+        push = BankPush.objects.get(idempotency_key="k1")
+        self.assertTrue(push.is_untrusted_source)
+        self.assertIsNone(push.transaction)
+        self.assertEqual(Transaction.objects.count(), 0)
+
+    def test_retrying_the_same_idempotency_key_does_not_duplicate_the_transaction(self):
+        payload = {
+            "app_package": "ua.privatbank.ap24", "title": "Privat24",
+            "body": "+5₴ Зарахування\nБал. 100₴", "idempotency_key": "k1",
+        }
+        first = self.client.post(self.pushes_url, payload, **self._auth(self.token))
+        second = self.client.post(self.pushes_url, payload, **self._auth(self.token))
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(Transaction.objects.count(), 1)

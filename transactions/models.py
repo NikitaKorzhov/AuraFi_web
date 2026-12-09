@@ -277,13 +277,19 @@ class BankPush(models.Model):
                    "unchanged if the request times out) — lets the server detect a retried "
                    "push after a network failure and avoid storing it twice.",
     )
-    transaction = models.OneToOneField(
+    # Plain ForeignKey, not OneToOneField: a *real* duplicate push (same
+    # content, different idempotency_key — confirmed to happen, see
+    # docs/push_to_transaction_parser_plan.md) must link to the SAME
+    # Transaction as the push it duplicates, not fail to save or spawn
+    # a second transaction for one real event.
+    transaction = models.ForeignKey(
         Transaction,
         null=True,
         blank=True,
         on_delete=models.SET_NULL,
-        related_name="source_push",
-        help_text="Set once this push has been successfully parsed into a Transaction.",
+        related_name="source_pushes",
+        help_text="Set once this push has been successfully parsed into a Transaction "
+                   "(or recognized as a duplicate of an already-converted push).",
     )
     parse_note = models.CharField(
         max_length=255,

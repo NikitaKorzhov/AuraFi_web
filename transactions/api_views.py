@@ -12,6 +12,7 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
 from .models import BankPush, DevicePing, TrustedBank
+from .push_parsing import try_convert_to_transaction
 from .serializers import BankPushSerializer, TrustedBankSerializer
 
 
@@ -103,6 +104,12 @@ class BankPushListCreateAPIView(APIView):
             # instead of a 500.
             existing = BankPush.objects.get(user=request.user, idempotency_key=key)
             return Response(BankPushSerializer(existing).data, status=status.HTTP_200_OK)
+
+        # Пуш уже надійно збережений (atomic-блок вище завершився й
+        # закомітив). Усе, що станеться далі в парсері, — опціональне
+        # збагачення, яке не має права зачепити вже збережений пуш, що
+        # б там не трапилось (try_convert_to_transaction ловить усе сама).
+        try_convert_to_transaction(serializer.instance)
 
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 

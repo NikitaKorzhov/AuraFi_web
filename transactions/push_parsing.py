@@ -12,12 +12,16 @@ the way it is.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 import re
 
+from django.core.exceptions import ValidationError
 from django.db import transaction as db_transaction
 
-from .models import AccountBalanceSnapshot
+from .models import AccountBalanceSnapshot, BankPush, Transaction
+
+DUPLICATE_CONTENT_WINDOW_SECONDS = 10
 
 
 @dataclass
@@ -135,3 +139,80 @@ def try_parse_push(push) -> ParsedPush | None:
     if parser is None:
         return None
     return parser(push)
+
+
+def try_convert_to_transaction(push: BankPush) -> None:
+    """Attempt to turn `push` into a Transaction, linking the two in the
+    DB on success. Called both in real time (right after a push is
+    saved via POST /api/pushes/) and in bulk by the
+    `parse_pending_pushes` management command — same function, same
+    guarantees, naturally idempotent (a push that already has a
+    `transaction` is never re-processed by either caller).
+
+    Deliberately swallows every failure mode (duplicate content, a
+    parser exception, a Transaction.clean() ValidationError) instead of
+    raising: this function runs *after* the push itself is already
+    durably saved, and nothing it does is allowed to take that push
+    down with it. `push.parse_note` records why, when it's not a plain
+    "doesn't look like a transaction" (which needs no explanation).
+    """
+    if push.is_untrusted_source:
+        return
+
+    # Шар 1 (загальний, для БУДЬ-ЯКОГО банку): той самий вміст від
+    # того самого користувача й пакету за останні кілька секунд, що
+    # вже має транзакцію, — це дублікат одного реального повідомлення,
+    # а не друга реальна подія. Прив'язуємо до тієї ж транзакції,
+    # замість створення нової.
+    window_start = push.received_at - timedelta(seconds=DUPLICATE_CONTENT_WINDOW_SECONDS)
+    duplicate_of = (
+        BankPush.objects.filter(
+            user=push.user,
+            app_package=push.app_package,
+            title=push.title,
+            body=push.body,
+            transaction__isnull=False,
+            received_at__gte=window_start,
+            received_at__lte=push.received_at,
+        )
+        .exclude(pk=push.pk)
+        .order_by("received_at")
+        .first()
+    )
+    if duplicate_of is not None:
+        BankPush.objects.filter(pk=push.pk).update(
+            transaction=duplicate_of.transaction,
+            parse_note=f"duplicate content of push #{duplicate_of.pk}; linked to its transaction",
+        )
+        return
+
+    # Шар 2 (специфічний для банку, напр. діфф балансу для Monobank) —
+    # тут може прилетіти будь-який виняток з парсера, який НЕ МАЄ права
+    # зіпсувати вже збережений пуш (саме тому цей виклик обгорнутий, а
+    # не йому довіряємо мовчки).
+    try:
+        parsed = try_parse_push(push)
+    except Exception as exc:
+        BankPush.objects.filter(pk=push.pk).update(parse_note=f"parser error: {exc}")
+        return
+
+    if parsed is None:
+        return
+
+    try:
+        txn = Transaction.objects.create(
+            user=push.user,
+            transaction_type=parsed.transaction_type,
+            amount=parsed.amount,
+            date=push.received_at.date(),
+            description=parsed.description,
+            category=None,  # "Uncategorized" — користувач докатегоризує сам
+        )
+    except ValidationError as exc:
+        # Останній рубіж — наявні парсери вже відсікають amount<=0, але
+        # якщо колись з'явиться третій банк-парсер без цієї перевірки,
+        # помилка тут лише залишає пуш нерозпарсеним, а НЕ ламає його.
+        BankPush.objects.filter(pk=push.pk).update(parse_note=f"validation failed: {exc}")
+        return
+
+    BankPush.objects.filter(pk=push.pk).update(transaction=txn)
