@@ -1588,7 +1588,7 @@ class MonobankParserTests(TestCase):
     def test_push_with_decreased_balance_is_an_expense(self):
         AccountBalanceSnapshot.objects.create(
             user=self.user, app_package="com.ftband.mono",
-            account_hint="516874******5500", balance=Decimal("12065.09"),
+            account_hint="com.ftband.mono", balance=Decimal("12065.09"),
         )
         push = self._push("👈💳 5.00₴", "516874******5500\nБаланс 12 060.09₴ 🐇")
         parsed = parse_monobank(push)
@@ -1599,7 +1599,7 @@ class MonobankParserTests(TestCase):
     def test_push_with_increased_balance_is_income(self):
         AccountBalanceSnapshot.objects.create(
             user=self.user, app_package="com.ftband.mono",
-            account_hint="516874******5500", balance=Decimal("100"),
+            account_hint="com.ftband.mono", balance=Decimal("100"),
         )
         push = self._push("👈💳 20.00₴", "516874******5500\nБаланс 120.00₴ 🐇")
         parsed = parse_monobank(push)
@@ -1614,7 +1614,7 @@ class MonobankParserTests(TestCase):
         never misread as an "expense" by default."""
         AccountBalanceSnapshot.objects.create(
             user=self.user, app_package="com.ftband.mono",
-            account_hint="516874******5500", balance=Decimal("12065.09"),
+            account_hint="com.ftband.mono", balance=Decimal("12065.09"),
         )
         push = self._push("👈💳 10.00₴", "516874******5500\nБаланс 12 065.09₴ 🐇")
         self.assertIsNone(parse_monobank(push))
@@ -1638,13 +1638,27 @@ class MonobankParserTests(TestCase):
         self.assertEqual(results[2].amount, Decimal("5.00"))
         self.assertIsNone(results[3])  # duplicate — balance unchanged
 
-    def test_two_different_cards_are_diffed_independently(self):
-        push_card_a = self._push("👈💳 10.00₴", "516874******5500\nБаланс 100₴ 🐇")
-        push_card_b = self._push("👈💳 20.00₴", "444455******9999\nБаланс 200₴ 🐇")
-        self.assertIsNone(parse_monobank(push_card_a))  # baseline for card A
-        self.assertIsNone(parse_monobank(push_card_b))  # baseline for card B
+    def test_account_hint_is_the_app_package_regardless_of_body_format(self):
+        """Regression test: real production data showed the body's first
+        "word" is NOT reliably a masked card — transfer pushes start
+        with one ("516874******5500\n..."), but purchase pushes start
+        with the merchant name instead ("Фора\n..." — a real grocery
+        chain). Treating that first word as a card identifier silently
+        splintered the real card into one fake "account" per merchant,
+        and purchases never got a second push to diff against, so they
+        were never converted at all. account_hint is now just
+        app_package — one Monobank integration, one tracked balance."""
+        transfer_push = self._push("👈💳 10.00₴", "516874******5500\nБаланс 100₴ 🐇")
+        purchase_push = self._push("🍞 50.00₴", "Фора\nБаланс 50₴ 🐇")
+
+        self.assertIsNone(parse_monobank(transfer_push))  # baseline
+        parsed = parse_monobank(purchase_push)  # same account_hint as above -> real diff
+
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.transaction_type, "expense")
+        self.assertEqual(parsed.amount, Decimal("50.00"))
         self.assertEqual(
-            AccountBalanceSnapshot.objects.filter(user=self.user, app_package="com.ftband.mono").count(), 2,
+            AccountBalanceSnapshot.objects.filter(user=self.user, app_package="com.ftband.mono").count(), 1,
         )
 
     def test_missing_amount_in_title_is_not_a_transaction(self):
