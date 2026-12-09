@@ -13,7 +13,15 @@ from django.utils import timezone
 from rest_framework.authtoken.models import Token
 
 from .forms import BudgetForm, TrustedBankForm
-from .models import BankPush, Budget, Category, DevicePing, Transaction, TrustedBank
+from .models import (
+    AccountBalanceSnapshot,
+    BankPush,
+    Budget,
+    Category,
+    DevicePing,
+    Transaction,
+    TrustedBank,
+)
 
 TODAY = date.today()
 LAST_YEAR = date(TODAY.year - 1, TODAY.month, 1)
@@ -1299,3 +1307,129 @@ class TrustedBankAPITests(TestCase):
     def test_post_is_not_allowed(self):
         response = self.client.post(self.banks_url, **self._auth(self.token))
         self.assertEqual(response.status_code, 405)
+
+
+class AccountBalanceSnapshotModelTests(TestCase):
+    """The per-card balance baseline the Monobank parser (a later commit)
+    diffs against to tell income from expense."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+
+    def test_create_snapshot(self):
+        snapshot = AccountBalanceSnapshot.objects.create(
+            user=self.user, app_package="com.ftband.mono",
+            account_hint="516874******5500", balance=Decimal("12065.09"),
+        )
+        self.assertEqual(AccountBalanceSnapshot.objects.get(pk=snapshot.pk).balance, Decimal("12065.09"))
+
+    def test_duplicate_user_package_account_hint_is_rejected(self):
+        AccountBalanceSnapshot.objects.create(
+            user=self.user, app_package="com.ftband.mono",
+            account_hint="516874******5500", balance=Decimal("100"),
+        )
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            AccountBalanceSnapshot.objects.create(
+                user=self.user, app_package="com.ftband.mono",
+                account_hint="516874******5500", balance=Decimal("200"),
+            )
+
+    def test_two_different_cards_for_the_same_bank_are_independent(self):
+        """A user can have more than one Monobank card — diffing them
+        as a single account would produce nonsense amounts."""
+        AccountBalanceSnapshot.objects.create(
+            user=self.user, app_package="com.ftband.mono",
+            account_hint="516874******5500", balance=Decimal("100"),
+        )
+        AccountBalanceSnapshot.objects.create(
+            user=self.user, app_package="com.ftband.mono",
+            account_hint="444455******9999", balance=Decimal("500"),
+        )
+        self.assertEqual(AccountBalanceSnapshot.objects.count(), 2)
+
+    def test_str_representation(self):
+        snapshot = AccountBalanceSnapshot.objects.create(
+            user=self.user, app_package="com.ftband.mono",
+            account_hint="516874******5500", balance=Decimal("12065.09"),
+        )
+        text = str(snapshot)
+        self.assertIn("alice", text)
+        self.assertIn("com.ftband.mono", text)
+        self.assertIn("12065.09", text)
+
+
+class BankPushTransactionLinkTests(TestCase):
+    """BankPush.transaction / parse_note — the link that drives the green
+    "Transaction created" row in /app/pushes/ (a later commit). Pinning
+    down that the link survives in the DB itself, not just on the Python
+    object held in memory."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+
+    def test_push_has_no_transaction_by_default(self):
+        push = BankPush.objects.create(user=self.user, body="raw text", idempotency_key="k1")
+        self.assertIsNone(push.transaction)
+        self.assertEqual(push.parse_note, "")
+
+    def test_linking_a_push_to_a_transaction_persists_in_the_database(self):
+        push = BankPush.objects.create(user=self.user, body="+5₴ ...", idempotency_key="k1")
+        txn = Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("4.97"), date=date.today(),
+        )
+
+        push.transaction = txn
+        push.save(update_fields=["transaction"])
+
+        # Re-fetch from a fresh query, not the in-memory object, to prove
+        # the link is really in the DB column, not just on this instance.
+        reloaded = BankPush.objects.get(pk=push.pk)
+        self.assertEqual(reloaded.transaction_id, txn.id)
+
+    def test_transaction_exposes_its_source_push(self):
+        push = BankPush.objects.create(user=self.user, body="+5₴ ...", idempotency_key="k1")
+        txn = Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("4.97"), date=date.today(),
+        )
+        push.transaction = txn
+        push.save(update_fields=["transaction"])
+
+        self.assertEqual(Transaction.objects.get(pk=txn.pk).source_push, push)
+
+    def test_deleting_the_linked_transaction_nulls_out_the_push_link(self):
+        """on_delete=SET_NULL — deleting the Transaction must not delete
+        the push itself (it's still a record of a real notification)."""
+        push = BankPush.objects.create(user=self.user, body="+5₴ ...", idempotency_key="k1")
+        txn = Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("4.97"), date=date.today(),
+        )
+        push.transaction = txn
+        push.save(update_fields=["transaction"])
+
+        txn.delete()
+
+        reloaded = BankPush.objects.get(pk=push.pk)
+        self.assertIsNone(reloaded.transaction)
+        self.assertTrue(BankPush.objects.filter(pk=push.pk).exists())
+
+    def test_two_pushes_cannot_point_to_the_same_transaction(self):
+        """OneToOneField — one push, one transaction, not shared."""
+        push_a = BankPush.objects.create(user=self.user, body="a", idempotency_key="k1")
+        push_b = BankPush.objects.create(user=self.user, body="b", idempotency_key="k2")
+        txn = Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("4.97"), date=date.today(),
+        )
+        push_a.transaction = txn
+        push_a.save(update_fields=["transaction"])
+
+        push_b.transaction = txn
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            push_b.save(update_fields=["transaction"])
+
+    def test_parse_note_stores_a_short_diagnostic(self):
+        push = BankPush.objects.create(user=self.user, body="raw text", idempotency_key="k1")
+        push.parse_note = "balance unchanged — likely a duplicate push"
+        push.save(update_fields=["parse_note"])
+
+        reloaded = BankPush.objects.get(pk=push.pk)
+        self.assertEqual(reloaded.parse_note, "balance unchanged — likely a duplicate push")

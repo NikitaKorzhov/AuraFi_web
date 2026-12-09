@@ -277,6 +277,20 @@ class BankPush(models.Model):
                    "unchanged if the request times out) — lets the server detect a retried "
                    "push after a network failure and avoid storing it twice.",
     )
+    transaction = models.OneToOneField(
+        Transaction,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="source_push",
+        help_text="Set once this push has been successfully parsed into a Transaction.",
+    )
+    parse_note = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Short diagnostic from the parser — why this push "
+                   "wasn't converted, or a note about how it was.",
+    )
     received_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -295,6 +309,32 @@ class BankPush(models.Model):
 
     def __str__(self):
         return f"{self.user.username} - {self.app_package or 'unknown'}: {self.title or self.body[:40]}"
+
+
+class AccountBalanceSnapshot(models.Model):
+    """Last known balance per (user, app_package, account hint) — the
+    only way to tell income from expense for banks (like Monobank)
+    whose push doesn't state the sign explicitly. Updated after every
+    successfully parsed push from that account."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    app_package = models.CharField(max_length=150)
+    account_hint = models.CharField(
+        max_length=50,
+        help_text="Masked card/account number extracted from the push "
+                   "body, e.g. 516874******5500 — falls back to "
+                   "app_package alone if the body has no such pattern.",
+    )
+    balance = models.DecimalField(max_digits=12, decimal_places=2)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Account balance snapshot"
+        verbose_name_plural = "Account balance snapshots"
+        unique_together = ["user", "app_package", "account_hint"]
+
+    def __str__(self):
+        return f"{self.user.username} - {self.app_package} ({self.account_hint}): {self.balance}"
 
 
 class TrustedBank(models.Model):
