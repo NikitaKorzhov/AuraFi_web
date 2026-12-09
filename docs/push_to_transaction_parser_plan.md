@@ -483,10 +483,16 @@ def _try_convert_to_transaction(push):
 
 ### 6. UI — зелений рядок і бейдж
 
-Продовжуємо паттерн коміту 9 (`push-flagged`, `badge-stale`,
-`badge-untrusted`) новим станом:
+**Виправлено під час реалізації: три окремі CSS-класи рядка, не один
+`push-flagged`.** Коміт 9 мав лише один комбінований клас (`push-flagged`)
+для і "stale", і "untrusted" — обидва червоні, без різниці. Тепер з
+третім станом (converted, зелений) знадобилась реальна пріоритетність
+кольору, тож клас рядка став обчислюваним (`push-untrusted` /
+`push-stale` / `push-converted` / нічого), а не статичним булевим "or":
 
 ```css
+tr.push-untrusted td { background: var(--expense-soft); color: var(--expense); }
+tr.push-stale td { background: rgba(217, 119, 6, 0.12); color: #d97706; }
 tr.push-converted td { background: var(--income-soft); color: var(--income); }
 .badge-converted { background: var(--income-soft); color: var(--income); }
 ```
@@ -495,7 +501,11 @@ tr.push-converted td { background: var(--income-soft); color: var(--income); }
 одночасно: **недовірений (червоний) > протух пінг (жовтий) >
 створена транзакція (зелений) > нічого (звичний)**. Бейджі в колонці
 "Status" показують **усі** застосовні стани одночасно, незалежно від
-того, який з них визначає колір рядка.
+того, який з них визначає колір рядка — саме тому `/app/pushes/` з
+реальним прикладом (`+5₴ ... Комісія 0.03₴`, без пінгу) показує
+**жовтий** рядок ("Stale ping" переважає як більш пріоритетний стан),
+але бейдж "Transaction created: Income 4.97 ₴" **однаково видимий**
+поруч — підтверджено реальним запуском сервера.
 
 ```html
 {% if p.is_untrusted_source %}<span class="badge badge-untrusted">Unverified source</span>{% endif %}
@@ -507,8 +517,18 @@ tr.push-converted td { background: var(--income-soft); color: var(--income); }
 {% endif %}
 ```
 
-Те саме поле — у JSON (`bank_pushes_data`, коміт 6) і в серіалізаторі
-API.
+Те саме поле — у JSON (`bank_pushes_data`, коміт 6, через
+`select_related("transaction")`, щоб не плодити N+1) і в серіалізаторі
+API (`BankPushSerializer` — просто id транзакції, read-only).
+
+**Ще одна знахідка під час реалізації:** `try_convert_to_transaction`
+оновлює БД через `BankPush.objects.filter(pk=...).update(...)` — цей
+запит **не** оновлює вже завантажений у пам'ять Python-об'єкт
+(`serializer.instance`). Без явного `serializer.instance.refresh_from_db(
+fields=["transaction"])` одразу після виклику парсера, відповідь
+`POST /api/pushes/` показувала б `"transaction": null`, хоча в БД
+зв'язок уже встановлено. Знайдено тестом, що порівнював
+`response.json()["transaction"]` з реальним значенням із БД.
 
 ### 7. Admin
 

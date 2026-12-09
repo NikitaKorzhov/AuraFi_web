@@ -8,9 +8,9 @@ class BankPushSerializer(serializers.ModelSerializer):
         model = BankPush
         fields = [
             "id", "app_package", "title", "body", "idempotency_key",
-            "is_stale", "is_untrusted_source", "received_at",
+            "is_stale", "is_untrusted_source", "transaction", "received_at",
         ]
-        read_only_fields = ["id", "is_stale", "is_untrusted_source", "received_at"]
+        read_only_fields = ["id", "is_stale", "is_untrusted_source", "transaction", "received_at"]
 
 
 class TrustedBankSerializer(serializers.ModelSerializer):

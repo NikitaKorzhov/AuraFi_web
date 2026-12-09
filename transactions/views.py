@@ -39,7 +39,7 @@ def home(request):
 
 @login_required
 def bank_pushes_list(request):
-    pushes = BankPush.objects.filter(user=request.user)[:200]
+    pushes = BankPush.objects.filter(user=request.user).select_related("transaction")[:200]
     context = {
         "title": "Bank pushes",
         "project_name": PROJECT_NAME,
@@ -50,7 +50,7 @@ def bank_pushes_list(request):
 
 @login_required
 def bank_pushes_data(request):
-    pushes = BankPush.objects.filter(user=request.user)[:200]
+    pushes = BankPush.objects.filter(user=request.user).select_related("transaction")[:200]
     data = [
         {
             "received_at": p.received_at.strftime("%Y-%m-%d %H:%M:%S"),
@@ -59,6 +59,10 @@ def bank_pushes_data(request):
             "body": p.body,
             "is_stale": p.is_stale,
             "is_untrusted_source": p.is_untrusted_source,
+            "transaction": {
+                "transaction_type": p.transaction.get_transaction_type_display(),
+                "amount": str(p.transaction.amount),
+            } if p.transaction_id else None,
         }
         for p in pushes
     ]

@@ -111,6 +111,13 @@ class BankPushListCreateAPIView(APIView):
         # б там не трапилось (try_convert_to_transaction ловить усе сама).
         try_convert_to_transaction(serializer.instance)
 
+        # КРИТИЧНО: try_convert_to_transaction оновлює БД через
+        # .filter(pk=...).update(...), а не через сам serializer.instance
+        # — такий запит не торкається вже завантаженого в пам'ять
+        # Python-об'єкта. Без explicit refresh серіалізована відповідь
+        # показала б transaction=null, хоча в БД зв'язок уже є.
+        serializer.instance.refresh_from_db(fields=["transaction"])
+
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 

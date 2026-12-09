@@ -1019,8 +1019,8 @@ class BankPushesPageTests(TestCase):
 
         content = self.client.get(self.pushes_url).content.decode()
 
-        self.assertIn("push-flagged", self._row_html(content, "stale one"))
-        self.assertNotIn("push-flagged", self._row_html(content, "fresh one"))
+        self.assertIn("push-stale", self._row_html(content, "stale one"))
+        self.assertNotIn("push-stale", self._row_html(content, "fresh one"))
 
     def test_untrusted_source_row_gets_the_highlight_class_and_badge(self):
         BankPush.objects.create(
@@ -1034,9 +1034,9 @@ class BankPushesPageTests(TestCase):
         untrusted_row = self._row_html(content, "untrusted one")
         trusted_row = self._row_html(content, "trusted one")
 
-        self.assertIn("push-flagged", untrusted_row)
+        self.assertIn("push-untrusted", untrusted_row)
         self.assertIn("Unverified source", untrusted_row)
-        self.assertNotIn("push-flagged", trusted_row)
+        self.assertNotIn("push-untrusted", trusted_row)
         self.assertNotIn("Unverified source", trusted_row)
 
     def test_row_shows_both_badges_when_both_stale_and_untrusted(self):
@@ -1048,9 +1048,45 @@ class BankPushesPageTests(TestCase):
         content = self.client.get(self.pushes_url).content.decode()
         row = self._row_html(content, "double flagged")
 
-        self.assertIn("push-flagged", row)
+        # Row color priority: untrusted (red) wins over stale (amber)
+        # when both apply — see rowClassName()/the template's elif chain.
+        self.assertIn("push-untrusted", row)
+        self.assertNotIn("push-stale\"", row)
         self.assertIn("Stale ping", row)
         self.assertIn("Unverified source", row)
+
+    def test_converted_push_row_gets_the_green_badge_and_class(self):
+        txn = Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("4.97"), date=date.today(),
+        )
+        BankPush.objects.create(
+            user=self.user, body="converted one", idempotency_key="k1", transaction=txn,
+        )
+
+        content = self.client.get(self.pushes_url).content.decode()
+        row = self._row_html(content, "converted one")
+
+        self.assertIn("push-converted", row)
+        self.assertIn("Transaction created", row)
+        self.assertIn("4.97", row)
+
+    def test_untrusted_wins_over_converted_for_row_color(self):
+        """Shouldn't happen in practice (untrusted pushes are never
+        auto-converted — see TryConvertToTransactionTests), but the
+        template's own priority order is still worth pinning down."""
+        txn = Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("1"), date=date.today(),
+        )
+        BankPush.objects.create(
+            user=self.user, body="edge case", idempotency_key="k1",
+            transaction=txn, is_untrusted_source=True,
+        )
+
+        content = self.client.get(self.pushes_url).content.decode()
+        row = self._row_html(content, "edge case")
+
+        self.assertIn("push-untrusted", row)
+        self.assertNotIn("push-converted", row)
 
     def test_push_body_is_escaped_not_rendered_as_html(self):
         """The page relies on Django's template auto-escaping — a push's
@@ -1123,7 +1159,18 @@ class BankPushesDataAPITests(TestCase):
         self.assertEqual(data["body"], "Card *1234, -150 UAH")
         self.assertTrue(data["is_stale"])
         self.assertTrue(data["is_untrusted_source"])
+        self.assertIsNone(data["transaction"])
         self.assertEqual(data["received_at"], push.received_at.strftime("%Y-%m-%d %H:%M:%S"))
+
+    def test_converted_push_includes_transaction_summary(self):
+        txn = Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("4.97"), date=date.today(),
+        )
+        BankPush.objects.create(user=self.user, body="+5₴ ...", idempotency_key="k1", transaction=txn)
+
+        data = self.client.get(self.data_url).json()["pushes"][0]
+
+        self.assertEqual(data["transaction"], {"transaction_type": "Income", "amount": "4.97"})
 
     def test_raw_html_in_body_is_returned_unescaped_in_json(self):
         """JSON is not HTML — the raw string must survive untouched here.
@@ -1837,6 +1884,13 @@ class BankPushAPITriggersConversionTests(TestCase):
         push = BankPush.objects.get(idempotency_key="k1")
         self.assertIsNotNone(push.transaction)
         self.assertEqual(push.transaction.amount, Decimal("4.97"))
+
+        # Regression test: try_convert_to_transaction links the push via
+        # a .update() query, which does NOT refresh the in-memory
+        # serializer.instance on its own — without an explicit
+        # refresh_from_db() in the view, this would show null here even
+        # though the DB row (checked above) is correct.
+        self.assertEqual(response.json()["transaction"], push.transaction_id)
 
     def test_post_for_an_unrecognized_pattern_still_succeeds_without_a_transaction(self):
         response = self.client.post(

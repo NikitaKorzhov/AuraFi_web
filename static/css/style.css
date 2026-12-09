@@ -255,8 +255,17 @@ tr:last-child td { border-bottom: none; }
 tbody tr { transition: background-color 0.12s ease; }
 tbody tr:hover td { background: var(--row-hover); }
 
-tr.push-flagged td { background: var(--expense-soft); color: var(--expense); }
-tr.push-flagged:hover td { background: var(--expense-soft); }
+/* Row color priority: untrusted (red) > stale (amber) > converted
+   (green) > default — only one of these classes is ever applied,
+   see bank_pushes_list.html / bank_pushes_data. */
+tr.push-untrusted td { background: var(--expense-soft); color: var(--expense); }
+tr.push-untrusted:hover td { background: var(--expense-soft); }
+
+tr.push-stale td { background: rgba(217, 119, 6, 0.12); color: #d97706; }
+tr.push-stale:hover td { background: rgba(217, 119, 6, 0.12); }
+
+tr.push-converted td { background: var(--income-soft); color: var(--income); }
+tr.push-converted:hover td { background: var(--income-soft); }
 
 .muted { color: var(--muted); }
 .muted a.active { font-weight: 700; text-decoration: underline; color: var(--fg); }
@@ -408,6 +417,7 @@ form.convert-form button:hover { background: var(--accent-hover); }
 .badge-period { background: var(--accent-soft); color: var(--accent); vertical-align: middle; }
 .badge-stale { background: rgba(217, 119, 6, 0.12); color: #d97706; }
 .badge-untrusted { background: var(--expense-soft); color: var(--expense); }
+.badge-converted { background: var(--income-soft); color: var(--income); }
 
 /* --- Dashboard summary cards --- */
 .summary-grid {
