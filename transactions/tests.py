@@ -2035,6 +2035,28 @@ class RecategorizePushTransactionsCommandTests(TestCase):
         txn.refresh_from_db()
         self.assertEqual(txn.category, other)
 
+    def test_stale_hardcoded_monobank_description_is_refreshed_from_the_push_body(self):
+        """Real prod case: transactions #9/#10/#11 were created back
+        when parse_monobank() hardcoded description="Monobank" instead
+        of reading the push's first body line — so there's nothing in
+        the stored description for guess_category() to match. The
+        command must re-derive it from the linked push, not just trust
+        the stale stored value."""
+        txn = Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("1707.39"),
+            date=timezone.now().date(), description="Monobank",
+        )
+        BankPush.objects.create(
+            user=self.user, app_package="com.ftband.mono", title="🍞 1 707.39₴",
+            body="Фора\nБаланс 10 352.70₴ 🐇", idempotency_key="k-mono", transaction=txn,
+        )
+
+        call_command("recategorize_push_transactions")
+
+        txn.refresh_from_db()
+        self.assertEqual(txn.category, self.food)
+        self.assertEqual(txn.description, "Фора")
+
     def test_manual_transaction_without_a_source_push_is_never_touched(self):
         """Explicit safety net for the user's real pre-existing manual
         transaction (92000₴ income, no source_pushes) — must never be
