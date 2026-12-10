@@ -31,6 +31,7 @@ urlpatterns = [
     path("expenses-chart/", views.expenses_chart, name="expenses_chart"),
     path("pushes/", views.bank_pushes_list, name="bank_pushes_list"),
     path("pushes/data/", views.bank_pushes_data, name="bank_pushes_data"),
+    path("pings/", views.device_pings_list, name="device_pings_list"),
     path("banks/", views.trusted_bank_list, name="trusted_bank_list"),
     path("banks/create/", views.trusted_bank_create, name="trusted_bank_create"),
     path("banks/<int:bank_id>/edit/", views.trusted_bank_update, name="trusted_bank_update"),

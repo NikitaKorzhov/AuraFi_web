@@ -14,7 +14,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
-from .models import BankPush, DevicePing, Transaction, TrustedBank
+from .models import BankPush, DevicePing, DevicePingLog, Transaction, TrustedBank
 from .push_parsing import try_convert_to_transaction
 from .serializers import BankPushSerializer, StatisticsSerializer, TrustedBankSerializer
 
@@ -77,6 +77,10 @@ class DevicePingAPIView(APIView):
         ping, created = DevicePing.objects.get_or_create(user=request.user)
         if not created:
             ping.save()
+        # Separate from the single-row DevicePing above: this keeps every
+        # ping as its own row so the "Pings" page (/app/pings/) can show
+        # real history, not just the latest timestamp.
+        DevicePingLog.objects.create(user=request.user)
         return Response({"last_ping_at": ping.last_ping_at})
 
 

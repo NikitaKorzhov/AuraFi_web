@@ -7,6 +7,7 @@ from .models import (
     Budget,
     Category,
     DevicePing,
+    DevicePingLog,
     MerchantCategoryRule,
     Transaction,
     TrustedBank,
@@ -77,6 +78,13 @@ class AccountBalanceSnapshotAdmin(admin.ModelAdmin):
 class DevicePingAdmin(admin.ModelAdmin):
     list_display = ["user", "last_ping_at"]
     search_fields = ["user__username"]
+
+
+@admin.register(DevicePingLog)
+class DevicePingLogAdmin(admin.ModelAdmin):
+    list_display = ["user", "received_at"]
+    search_fields = ["user__username"]
+    ordering = ["-received_at"]
 
 
 @admin.register(TrustedBank)

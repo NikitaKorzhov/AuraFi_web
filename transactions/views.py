@@ -1,6 +1,7 @@
 import csv
-from datetime import date
+from datetime import date, timedelta
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
@@ -9,7 +10,7 @@ from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
 from .forms import BudgetForm, CategoryForm, TransactionForm, TrustedBankForm
-from .models import BankPush, Budget, Category, Transaction, TrustedBank
+from .models import BankPush, Budget, Category, DevicePingLog, Transaction, TrustedBank
 
 PROJECT_NAME = "AuraFi"
 
@@ -67,6 +68,33 @@ def bank_pushes_data(request):
         for p in pushes
     ]
     return JsonResponse({"pushes": data})
+
+
+@login_required
+def device_pings_list(request):
+    """Full ping history for the current user — DevicePing (used by the
+    is_stale check on pushes) only ever keeps the latest timestamp, so
+    this reads from DevicePingLog instead to actually show it as a
+    table, with any gap between consecutive pings flagged the same way
+    an is_stale push is."""
+    pings = list(DevicePingLog.objects.filter(user=request.user)[:200])
+    timeout = timedelta(seconds=settings.PUSH_PING_TIMEOUT_SECONDS)
+
+    rows = []
+    for i, ping in enumerate(pings):
+        # pings is newest-first, so the chronologically *previous* ping
+        # (the one to measure the gap against) is the *next* item here.
+        earlier = pings[i + 1] if i + 1 < len(pings) else None
+        gap = (ping.received_at - earlier.received_at) if earlier else None
+        rows.append({"ping": ping, "gap": gap, "is_overdue": gap is not None and gap > timeout})
+
+    context = {
+        "title": "Pings",
+        "project_name": PROJECT_NAME,
+        "rows": rows,
+        "timeout_seconds": settings.PUSH_PING_TIMEOUT_SECONDS,
+    }
+    return render(request, "transactions/device_pings_list.html", context)
 
 
 def _filtered_transactions(request):

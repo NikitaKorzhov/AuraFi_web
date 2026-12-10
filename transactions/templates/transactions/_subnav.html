@@ -10,5 +10,6 @@
     <a href="{% url 'transactions:expenses_chart' %}" class="{% if request.resolver_match.url_name == 'expenses_chart' %}active{% endif %}">Expenses chart</a>
     <a href="{% url 'transactions:convert' %}" class="{% if request.resolver_match.url_name == 'convert' %}active{% endif %}">Currency converter</a>
     <a href="{% url 'transactions:bank_pushes_list' %}" class="{% if request.resolver_match.url_name == 'bank_pushes_list' %}active{% endif %}">Bank pushes</a>
+    <a href="{% url 'transactions:device_pings_list' %}" class="{% if request.resolver_match.url_name == 'device_pings_list' %}active{% endif %}">Pings</a>
     <a href="{% url 'transactions:trusted_bank_list' %}" class="{% if 'trusted_bank' in request.resolver_match.url_name %}active{% endif %}">Trusted banks</a>
 </nav>

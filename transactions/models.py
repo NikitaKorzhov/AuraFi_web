@@ -270,13 +270,33 @@ class Account(models.Model):
 
 class DevicePing(models.Model):
     """Last known heartbeat from the user's phone app. One row per user —
-    only the latest ping matters, no history is kept."""
+    only the latest ping matters for the is_stale check (see
+    api_views._is_ping_stale); full history lives in DevicePingLog."""
 
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="device_ping")
     last_ping_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return f"{self.user.username} - last ping {self.last_ping_at}"
+
+
+class DevicePingLog(models.Model):
+    """One row per POST /api/ping/ call — unlike DevicePing (which only
+    ever holds the single latest timestamp), this keeps the full
+    history so the "Pings" page can show it as a table, with gaps
+    between consecutive pings visible instead of only inferable from
+    whatever push happened to arrive while the phone was offline."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="ping_logs")
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Device ping log"
+        verbose_name_plural = "Device ping logs"
+        ordering = ["-received_at"]
+
+    def __str__(self):
+        return f"{self.user.username} - ping at {self.received_at}"
 
 
 class BankPush(models.Model):

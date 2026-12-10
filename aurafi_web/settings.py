@@ -84,10 +84,12 @@ SPECTACULAR_SETTINGS = {
 }
 
 # Contract with the phone app's push-forwarding service: how often it's
-# expected to call POST /api/ping/, and how long without one before new
-# pushes get flagged is_stale=True (see transactions/api_views.py).
+# expected to call POST /api/ping/ (5 min), and how long without one
+# before new pushes get flagged is_stale=True (see
+# transactions/api_views.py) — 7 min, i.e. 2 missed pings' worth of
+# margin, not a full 3rd one.
 PUSH_PING_INTERVAL_SECONDS = int(os.environ.get("PUSH_PING_INTERVAL_SECONDS", "300"))
-PUSH_PING_TIMEOUT_SECONDS = int(os.environ.get("PUSH_PING_TIMEOUT_SECONDS", "600"))
+PUSH_PING_TIMEOUT_SECONDS = int(os.environ.get("PUSH_PING_TIMEOUT_SECONDS", "420"))
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',

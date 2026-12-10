@@ -21,6 +21,7 @@ from .models import (
     Budget,
     Category,
     DevicePing,
+    DevicePingLog,
     MerchantCategoryRule,
     Transaction,
     TrustedBank,
@@ -853,6 +854,18 @@ class DevicePingAPITests(TestCase):
         self.assertNotEqual(first_ping_at, second_ping_at)
         self.assertEqual(DevicePing.objects.filter(user=self.user).count(), 1)
 
+    def test_each_ping_also_appends_to_the_history_log(self):
+        """DevicePing only ever keeps the latest timestamp (needed for
+        the is_stale check) — DevicePingLog is what the "Pings" page
+        reads to show actual history, so every ping must add a row
+        there, not just update the single DevicePing row."""
+        self.client.post(self.ping_url, **self._auth(self.token))
+        self.client.post(self.ping_url, **self._auth(self.token))
+        self.client.post(self.ping_url, **self._auth(self.token))
+
+        self.assertEqual(DevicePing.objects.filter(user=self.user).count(), 1)
+        self.assertEqual(DevicePingLog.objects.filter(user=self.user).count(), 3)
+
     def test_each_user_pings_independently(self):
         other_token = Token.objects.create(user=self.other_user)
 
@@ -1220,6 +1233,75 @@ class SwaggerDocumentationTests(TestCase):
         schema = self.client.get(reverse("schema"), {"format": "json"}).json()
         self.assertIn("/api/pushes/", schema["paths"])
         self.assertIn("/api/statistics/", schema["paths"])
+
+
+class DevicePingsPageTests(TestCase):
+    """GET /app/pings/ — the human-facing ping history table."""
+
+    def setUp(self):
+        self.client = Client()
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+        self.pings_url = reverse("transactions:device_pings_list")
+        self.client.login(username="alice", password="pass12345")
+
+    def _ping(self, user, received_at):
+        ping = DevicePingLog.objects.create(user=user)
+        DevicePingLog.objects.filter(pk=ping.pk).update(received_at=received_at)
+        return DevicePingLog.objects.get(pk=ping.pk)
+
+    @staticmethod
+    def _row_html(content, needle):
+        idx = content.index(needle)
+        row_start = content.rfind("<tr", 0, idx)
+        row_end = content.index("</tr>", idx)
+        return content[row_start:row_end]
+
+    def test_page_requires_login(self):
+        anon_client = Client()
+        response = anon_client.get(self.pings_url)
+        self.assertEqual(response.status_code, 302)
+
+    def test_empty_state_message_when_no_pings(self):
+        response = self.client.get(self.pings_url)
+        self.assertContains(response, "No pings received yet.")
+
+    def test_page_shows_only_the_current_users_pings(self):
+        self._ping(self.user, timezone.now())
+        self._ping(self.other_user, timezone.now())
+
+        response = self.client.get(self.pings_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(DevicePingLog.objects.count(), 2)
+        self.assertEqual(len(response.context["rows"]), 1)
+
+    def test_gap_within_timeout_is_not_flagged(self):
+        base = timezone.now()
+        self._ping(self.user, base)
+        self._ping(self.user, base + timedelta(minutes=5))
+
+        content = self.client.get(self.pings_url).content.decode()
+
+        self.assertNotIn("push-stale", content)
+
+    def test_gap_longer_than_timeout_is_flagged(self):
+        base = timezone.now()
+        self._ping(self.user, base)
+        self._ping(self.user, base + timedelta(seconds=settings.PUSH_PING_TIMEOUT_SECONDS + 1))
+
+        response = self.client.get(self.pings_url)
+        self.assertEqual(response.context["rows"][0]["is_overdue"], True)
+        self.assertIn("push-stale", response.content.decode())
+
+    def test_first_ping_ever_has_no_gap_to_compare_against(self):
+        self._ping(self.user, timezone.now())
+
+        response = self.client.get(self.pings_url)
+
+        self.assertEqual(len(response.context["rows"]), 1)
+        self.assertIsNone(response.context["rows"][0]["gap"])
+        self.assertFalse(response.context["rows"][0]["is_overdue"])
 
 
 class BankPushesPageTests(TestCase):

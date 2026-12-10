@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+
+{% block subnav %}{% include "transactions/_subnav.html" %}{% endblock %}
+
+{% block content %}
+<p>The phone sends a ping every ~5 minutes. A gap longer than {{ timeout_seconds }} seconds between two
+    consecutive pings means the server can't confirm the connection held — any push received during that
+    gap is flagged "Stale ping" the same way.</p>
+
+<div class="table-wrap">
+    <table id="pings-table">
+        <thead>
+            <tr><th>Received</th><th>Gap since previous ping</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+            {% for row in rows %}
+            <tr class="{% if row.is_overdue %}push-stale{% endif %}">
+                <td>{{ row.ping.received_at }}</td>
+                <td>{% if row.gap %}{{ row.gap }}{% else %}—{% endif %}</td>
+                <td>
+                    {% if row.is_overdue %}<span class="badge badge-stale">Gap &gt; {{ timeout_seconds }}s — phone may have been offline</span>{% endif %}
+                </td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="3">No pings received yet.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}
