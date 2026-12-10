@@ -75,12 +75,24 @@ class DevicePingAPIView(APIView):
         # the first ping. get_or_create + an unconditional .save() avoids that:
         # .save() with no update_fields always re-evaluates auto_now fields.
         ping, created = DevicePing.objects.get_or_create(user=request.user)
+        # Captured BEFORE .save() below bumps it — this is what decides
+        # whether *this* call is a duplicate of the previous one.
+        previous_last_ping_at = None if created else ping.last_ping_at
         if not created:
             ping.save()
-        # Separate from the single-row DevicePing above: this keeps every
-        # ping as its own row so the "Pings" page (/app/pings/) can show
-        # real history, not just the latest timestamp.
-        DevicePingLog.objects.create(user=request.user)
+
+        # Real client behavior (see settings.PUSH_PING_DEDUP_WINDOW_SECONDS):
+        # the phone's NotificationListenerService can fire an extra ping on
+        # an Android-triggered listener rebind, moments after the regularly
+        # scheduled one — not a second genuine heartbeat. DevicePing above
+        # still advances either way (closer timestamp only helps the
+        # is_stale check); only the history row is suppressed, so the
+        # "Pings" page doesn't show a confusing pair of near-identical rows.
+        dedup_window = timedelta(seconds=settings.PUSH_PING_DEDUP_WINDOW_SECONDS)
+        is_duplicate = previous_last_ping_at is not None and timezone.now() - previous_last_ping_at < dedup_window
+        if not is_duplicate:
+            DevicePingLog.objects.create(user=request.user)
+
         return Response({"last_ping_at": ping.last_ping_at})
 
 

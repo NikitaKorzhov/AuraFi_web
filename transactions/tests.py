@@ -9,7 +9,7 @@ from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
@@ -854,17 +854,47 @@ class DevicePingAPITests(TestCase):
         self.assertNotEqual(first_ping_at, second_ping_at)
         self.assertEqual(DevicePing.objects.filter(user=self.user).count(), 1)
 
-    def test_each_ping_also_appends_to_the_history_log(self):
+    @override_settings(PUSH_PING_DEDUP_WINDOW_SECONDS=0)
+    def test_each_distinct_ping_appends_to_the_history_log(self):
         """DevicePing only ever keeps the latest timestamp (needed for
         the is_stale check) — DevicePingLog is what the "Pings" page
-        reads to show actual history, so every ping must add a row
-        there, not just update the single DevicePing row."""
+        reads to show actual history, so every distinct ping must add
+        a row there, not just update the single DevicePing row.
+        Dedup window forced to 0 here — see the dedup-specific tests
+        below for that behavior."""
         self.client.post(self.ping_url, **self._auth(self.token))
         self.client.post(self.ping_url, **self._auth(self.token))
         self.client.post(self.ping_url, **self._auth(self.token))
 
         self.assertEqual(DevicePing.objects.filter(user=self.user).count(), 1)
         self.assertEqual(DevicePingLog.objects.filter(user=self.user).count(), 3)
+
+    def test_ping_within_the_dedup_window_does_not_duplicate_the_history_row(self):
+        """Real prod case: the phone's NotificationListenerService fired
+        an extra ping ~15s after a regularly-scheduled one (Android
+        rebinding the notification listener), not a second genuine
+        heartbeat. Must not show as two rows in the history."""
+        first = self.client.post(self.ping_url, **self._auth(self.token))
+        second = self.client.post(self.ping_url, **self._auth(self.token))
+
+        self.assertEqual(DevicePingLog.objects.filter(user=self.user).count(), 1)
+        # DevicePing itself still advances to the later timestamp — a
+        # duplicate ping is still proof the phone was online just now.
+        self.assertNotEqual(first.json()["last_ping_at"], second.json()["last_ping_at"])
+
+    def test_ping_after_the_dedup_window_does_append_a_new_history_row(self):
+        self.client.post(self.ping_url, **self._auth(self.token))
+        overdue = timezone.now() - timedelta(seconds=settings.PUSH_PING_DEDUP_WINDOW_SECONDS + 1)
+        DevicePing.objects.filter(user=self.user).update(last_ping_at=overdue)
+
+        self.client.post(self.ping_url, **self._auth(self.token))
+
+        self.assertEqual(DevicePingLog.objects.filter(user=self.user).count(), 2)
+
+    def test_first_ever_ping_is_never_treated_as_a_duplicate(self):
+        response = self.client.post(self.ping_url, **self._auth(self.token))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(DevicePingLog.objects.filter(user=self.user).count(), 1)
 
     def test_each_user_pings_independently(self):
         other_token = Token.objects.create(user=self.other_user)

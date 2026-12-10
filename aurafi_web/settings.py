@@ -91,6 +91,15 @@ SPECTACULAR_SETTINGS = {
 PUSH_PING_INTERVAL_SECONDS = int(os.environ.get("PUSH_PING_INTERVAL_SECONDS", "300"))
 PUSH_PING_TIMEOUT_SECONDS = int(os.environ.get("PUSH_PING_TIMEOUT_SECONDS", "420"))
 
+# The phone's NotificationListenerService can fire an out-of-schedule
+# extra ping when Android rebinds the listener (memory pressure, Doze,
+# system-triggered rebind) — unrelated to the 5-min timer, observed in
+# prod as two real pings ~15s apart. Collapsing anything within this
+# window into the existing DevicePing/DevicePingLog entry (see
+# DevicePingAPIView.post) avoids a misleading extra row in the ping
+# history without touching the phone app.
+PUSH_PING_DEDUP_WINDOW_SECONDS = int(os.environ.get("PUSH_PING_DEDUP_WINDOW_SECONDS", "60"))
+
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
