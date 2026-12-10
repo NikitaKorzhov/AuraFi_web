@@ -278,6 +278,103 @@ Automated tests: `python manage.py test transactions` (relevant classes
 include `BankPushIntakeAPITests`, `BankPushNestedTransactionSerializationTests`,
 `StatisticsAPITests`, `SwaggerDocumentationTests`).
 
+## Homework 46 — CRUD API via ModelViewSet + DefaultRouter
+
+Branch `crud-api-viewsets` (off `real-time-transactions`) adds a second,
+`ModelViewSet`-based layer of REST API for the app's core domain models —
+on top of Homework 45's hand-written `APIView`s (`/api/pushes/`,
+`/api/banks/`, `/api/ping/`, `/api/statistics/`), which stay as-is.
+
+### Models
+
+- **`Transaction`** — `TransactionViewSet`, user-scoped.
+- **`Category`** — `CategoryViewSet`, global catalog (not user-scoped,
+  same as `TrustedBank`).
+- **`Budget`** — `BudgetViewSet`, user-scoped.
+
+Each has its own `ModelSerializer` (`TransactionSerializer`,
+`CategorySerializer`, `BudgetSerializer` in `serializers.py`) — `user`
+is deliberately not a serializer field on `Transaction`/`Budget`; it's
+set in `perform_create()` from the authenticated request, never from
+client input.
+
+### Routes
+
+Registered via `DefaultRouter` in `transactions/api_urls.py` (the
+same module as Homework 45's routes — not a separate `api/urls.py`):
+
+| Method & path | Notes |
+|---|---|
+| `GET/POST /api/v2/transactions/` | list (own only) / create |
+| `GET/PUT/PATCH/DELETE /api/v2/transactions/{id}/` | 404 on someone else's |
+| `POST /api/v2/transactions/{id}/categorize/` | custom `@action` — see below |
+| `GET/POST /api/v2/categories/` | list (global) / create |
+| `GET/PUT/PATCH/DELETE /api/v2/categories/{id}/` | |
+| `GET/POST /api/v2/budgets/` | list (own only) / create |
+| `GET/PUT/PATCH/DELETE /api/v2/budgets/{id}/` | 404 on someone else's |
+| `GET /api/v2/budgets/{id}/status/` | custom `@action` — see below |
+
+### Example requests
+
+```bash
+TOKEN=$(curl -s -X POST http://127.0.0.1:8000/api/auth/login/ \
+  -d "username=devtester&password=devtester123" | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+
+# GET — list my transactions
+curl -s http://127.0.0.1:8000/api/v2/transactions/ -H "Authorization: Token $TOKEN"
+
+# POST — create one
+curl -s -X POST http://127.0.0.1:8000/api/v2/transactions/ -H "Authorization: Token $TOKEN" \
+  -d "transaction_type=expense&amount=42.50&date=2026-12-10"
+
+# PATCH — partial update
+curl -s -X PATCH http://127.0.0.1:8000/api/v2/transactions/1/ -H "Authorization: Token $TOKEN" \
+  -H "Content-Type: application/json" -d '{"amount": "99.99"}'
+
+# DELETE
+curl -s -o /dev/null -w "%{http_code}\n" -X DELETE http://127.0.0.1:8000/api/v2/transactions/1/ \
+  -H "Authorization: Token $TOKEN"
+```
+
+### Custom `@action`
+
+```bash
+# Set (or clear, with category=) a transaction's category directly
+curl -s -X POST http://127.0.0.1:8000/api/v2/transactions/1/categorize/ \
+  -H "Authorization: Token $TOKEN" -d "category=3"
+
+# Budget.get_spent()/get_remaining()/is_exceeded(), exposed over the API
+curl -s http://127.0.0.1:8000/api/v2/budgets/1/status/ -H "Authorization: Token $TOKEN"
+# -> {"spent": 42.5, "remaining": 57.5, "is_exceeded": false}
+```
+
+### Filtering
+
+`TransactionViewSet.get_queryset()` supports two query params:
+
+```bash
+curl -s "http://127.0.0.1:8000/api/v2/transactions/?transaction_type=expense" -H "Authorization: Token $TOKEN"
+curl -s "http://127.0.0.1:8000/api/v2/transactions/?category=3" -H "Authorization: Token $TOKEN"
+```
+
+### Bonus ⭐ — ordering and search
+
+`TransactionViewSet` also uses DRF's own `OrderingFilter`/`SearchFilter`:
+
+```bash
+curl -s "http://127.0.0.1:8000/api/v2/transactions/?ordering=-amount" -H "Authorization: Token $TOKEN"
+curl -s "http://127.0.0.1:8000/api/v2/transactions/?ordering=date" -H "Authorization: Token $TOKEN"
+curl -s "http://127.0.0.1:8000/api/v2/transactions/?search=coffee" -H "Authorization: Token $TOKEN"
+```
+
+All of the above is also in `/api/docs/` (Swagger) automatically —
+`ModelViewSet` gives drf-spectacular everything it needs from
+`queryset`/`serializer_class` alone, unlike Homework 45's `APIView`s,
+which needed manual `@extend_schema` on every method.
+
+Automated tests: `CategoryViewSetTests`, `TransactionViewSetTests`,
+`BudgetViewSetTests` in `transactions/tests.py`.
+
 ## Setup
 
 ```bash

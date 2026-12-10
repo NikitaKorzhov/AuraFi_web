@@ -3,20 +3,29 @@ from datetime import timedelta
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Q, Sum
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema, extend_schema_view
-from rest_framework import serializers as drf_serializers
-from rest_framework import status
+from rest_framework import filters, serializers as drf_serializers
+from rest_framework import status, viewsets
 from rest_framework.authentication import TokenAuthentication
 from rest_framework.authtoken.views import ObtainAuthToken
+from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
-from .models import BankPush, DevicePing, DevicePingLog, Transaction, TrustedBank
+from .models import BankPush, Budget, Category, DevicePing, DevicePingLog, Transaction, TrustedBank
 from .push_parsing import try_convert_to_transaction
-from .serializers import BankPushSerializer, StatisticsSerializer, TrustedBankSerializer
+from .serializers import (
+    BankPushSerializer,
+    BudgetSerializer,
+    CategorySerializer,
+    StatisticsSerializer,
+    TransactionSerializer,
+    TrustedBankSerializer,
+)
 
 
 class LoginRateThrottle(AnonRateThrottle):
@@ -235,3 +244,97 @@ class StatisticsAPIView(APIView):
             "trusted_banks": TrustedBank.objects.count(),
         }
         return Response(StatisticsSerializer(data).data)
+
+
+class CategoryViewSet(viewsets.ModelViewSet):
+    """ДЗ 46 — full CRUD via ModelViewSet + DefaultRouter (see
+    api_urls.py), as opposed to the hand-written APIView classes
+    above (ДЗ 45's style). Global catalog, like TrustedBank — no
+    per-user scoping needed."""
+
+    queryset = Category.objects.all()
+    serializer_class = CategorySerializer
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthenticated]
+
+
+class TransactionViewSet(viewsets.ModelViewSet):
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthenticated]
+    serializer_class = TransactionSerializer
+    # Only here for drf-spectacular's schema introspection (pk field
+    # type) — get_queryset() below is what every real request actually
+    # uses, and always scoped to request.user.
+    queryset = Transaction.objects.all()
+
+    # ДЗ 46, бонус: сортування (?ordering=amount / ?ordering=-amount)
+    # і пошук (?search=<текст>) готовими засобами DRF, на додачу до
+    # ручної фільтрації нижче. Без query-параметра queryset лишається
+    # у своєму природному порядку (Transaction.Meta.ordering).
+    filter_backends = [filters.OrderingFilter, filters.SearchFilter]
+    ordering_fields = ["date", "amount"]
+    search_fields = ["description"]
+
+    def get_queryset(self):
+        # ДЗ 46, завдання 5 (фільтрація через get_queryset()):
+        #   GET /api/v2/transactions/?transaction_type=expense
+        #   GET /api/v2/transactions/?category=3
+        queryset = Transaction.objects.filter(user=self.request.user).select_related("category")
+        transaction_type = self.request.query_params.get("transaction_type")
+        if transaction_type in ("income", "expense"):
+            queryset = queryset.filter(transaction_type=transaction_type)
+        category_id = self.request.query_params.get("category")
+        if category_id:
+            queryset = queryset.filter(category_id=category_id)
+        return queryset
+
+    def perform_create(self, serializer):
+        # ДЗ 46, завдання 6: user comes only from the authenticated
+        # request, never from client input (TransactionSerializer
+        # doesn't even expose a "user" field).
+        serializer.save(user=self.request.user)
+
+    @action(detail=True, methods=["post"])
+    def categorize(self, request, pk=None):
+        """ДЗ 46, завдання 4 (власний @action):
+        POST /api/v2/transactions/{id}/categorize/ {"category": 3}
+        (or {"category": null} to clear it back to Uncategorized)."""
+        transaction_obj = self.get_object()
+        category_id = request.data.get("category")
+        category = get_object_or_404(Category, pk=category_id) if category_id else None
+
+        if category and category.category_type != transaction_obj.transaction_type:
+            return Response(
+                {"category": f"'{category.name}' is a {category.get_category_type_display().lower()} "
+                              f"category, not a match for a '{transaction_obj.transaction_type}' transaction."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        transaction_obj.category = category
+        transaction_obj.save(update_fields=["category"])
+        return Response(TransactionSerializer(transaction_obj).data)
+
+
+class BudgetViewSet(viewsets.ModelViewSet):
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthenticated]
+    serializer_class = BudgetSerializer
+    queryset = Budget.objects.all()  # schema introspection only, see TransactionViewSet
+
+    def get_queryset(self):
+        return Budget.objects.filter(user=self.request.user).select_related("category")
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)
+
+    @action(detail=True, methods=["get"])
+    def status(self, request, pk=None):
+        """ДЗ 46, бонусний другий @action — не додає нової бізнес-логіки,
+        лише виставляє назовні вже існуючі Budget.get_spent()/
+        get_remaining()/is_exceeded()."""
+        budget = self.get_object()
+        return Response({
+            "spent": budget.get_spent(),
+            "remaining": budget.get_remaining(),
+            "is_exceeded": budget.is_exceeded(),
+        })
