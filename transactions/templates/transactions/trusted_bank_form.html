@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+
+{% block subnav %}{% include "transactions/_subnav.html" %}{% endblock %}
+
+{% block content %}
+    <form method="post" class="txn-form" novalidate>
+        {% csrf_token %}
+
+        {% if form.non_field_errors %}
+            <p class="field-errors">{{ form.non_field_errors }}</p>
+        {% endif %}
+
+        {% for field in form %}
+            <div class="form-row">
+                {{ field.label_tag }}
+                {{ field }}
+                {% if field.errors %}
+                    <p class="field-errors">{{ field.errors|striptags }}</p>
+                {% endif %}
+            </div>
+        {% endfor %}
+
+        <div class="form-actions">
+            <button type="submit" class="button">Save</button>
+            <a href="{% url 'transactions:trusted_bank_list' %}" class="button secondary">Cancel</a>
+        </div>
+    </form>
+{% endblock %}
