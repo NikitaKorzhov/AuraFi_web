@@ -326,13 +326,24 @@ same module as Homework 45's routes — not a separate `api/urls.py`):
 | Method & path | Notes |
 |---|---|
 | `GET/POST /api/v2/transactions/` | list (own only) / create |
-| `GET/PUT/PATCH/DELETE /api/v2/transactions/{id}/` | 404 on someone else's |
+| `GET/PUT/PATCH/DELETE /api/v2/transactions/{id}/` | 404 on someone else's (`get_queryset()`); `403` if ever reached with that filter bypassed (`IsOwner`, Homework 47) |
 | `POST /api/v2/transactions/{id}/categorize/` | custom `@action` — see below |
 | `GET/POST /api/v2/categories/` | list (global) / create |
 | `GET/PUT/PATCH/DELETE /api/v2/categories/{id}/` | |
 | `GET/POST /api/v2/budgets/` | list (own only) / create |
-| `GET/PUT/PATCH/DELETE /api/v2/budgets/{id}/` | 404 on someone else's |
+| `GET/PUT/PATCH/DELETE /api/v2/budgets/{id}/` | 404 on someone else's; same `IsOwner` guard as Transaction |
 | `GET /api/v2/budgets/{id}/status/` | custom `@action` — see below |
+
+### Permissions
+
+`Transaction`/`Budget` use two independent ownership checks, not one:
+`get_queryset()` scopes the list/lookup itself to `request.user` (a
+non-owner's object is never even visible — the normal-flow result is
+`404`), and `IsOwner` (`transactions/permissions.py`, Homework 47's
+"custom permission for the owner" requirement) checks
+`obj.user == request.user` as a second, independent DRF-level gate on
+top of that. `Category` has neither — it's a global catalog, like
+`TrustedBank`.
 
 ### Example requests
 
@@ -370,7 +381,11 @@ curl -s http://127.0.0.1:8000/api/v2/budgets/1/status/ -H "Authorization: Token 
 
 ### Filtering
 
-`TransactionViewSet.get_queryset()` supports two query params:
+`TransactionViewSet` supports two query params, declared via
+`DjangoFilterBackend`/`filterset_fields` (Homework 47) rather than
+hand-rolled in `get_queryset()` — same behavior, but now also
+documented as real, typed parameters in `/api/docs/` (Swagger),
+including `transaction_type`'s `income`/`expense` enum:
 
 ```bash
 curl -s "http://127.0.0.1:8000/api/v2/transactions/?transaction_type=expense" -H "Authorization: Token $TOKEN"

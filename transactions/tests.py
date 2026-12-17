@@ -866,6 +866,31 @@ class JWTAuthTests(TestCase):
         response = self.client.get(self.pushes_url)
         self.assertEqual(response.status_code, 401)
 
+    def test_jwt_access_token_works_with_isowner_on_v2_endpoints(self):
+        """Closes a real coverage gap: IsOwner (Homework 47, commit 2)
+        compares obj.user to request.user, and the other JWT tests
+        above only ever exercised JWT against endpoints that don't use
+        IsOwner (BankPushListCreateAPIView). JWTAuthentication.get_user()
+        returns a real User instance (verified against its source),
+        so this must behave identically to a DRF Token here — own
+        transaction visible, someone else's not."""
+        other_user = User.objects.create_user("bob", password="pass12345")
+        mine = Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY,
+        )
+        others = Transaction.objects.create(
+            user=other_user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY,
+        )
+        tokens = self._obtain_jwt()
+        auth = {"HTTP_AUTHORIZATION": f"Bearer {tokens['access']}"}
+
+        self.assertEqual(
+            self.client.get(reverse("api-transaction-detail", args=[mine.pk]), **auth).status_code, 200,
+        )
+        self.assertEqual(
+            self.client.get(reverse("api-transaction-detail", args=[others.pk]), **auth).status_code, 404,
+        )
+
 
 class DevicePingAPITests(TestCase):
     """POST /api/ping/ (DevicePingAPIView) — the phone's heartbeat that
