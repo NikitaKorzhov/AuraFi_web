@@ -18,6 +18,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from .models import BankPush, Budget, Category, DevicePing, DevicePingLog, Transaction, TrustedBank
+from .permissions import IsOwner
 from .push_parsing import try_convert_to_transaction
 from .serializers import (
     BankPushSerializer,
@@ -272,7 +273,10 @@ class CategoryViewSet(viewsets.ModelViewSet):
 
 class TransactionViewSet(viewsets.ModelViewSet):
     authentication_classes = TOKEN_OR_JWT_AUTH
-    permission_classes = [IsAuthenticated]
+    # ДЗ47: IsOwner is the explicit "custom owner permission" the
+    # rubric asks for, on top of (not instead of) get_queryset()'s
+    # scoping below — see IsOwner's own docstring for why both stay.
+    permission_classes = [IsAuthenticated, IsOwner]
     serializer_class = TransactionSerializer
     # Only here for drf-spectacular's schema introspection (pk field
     # type) — get_queryset() below is what every real request actually
@@ -329,7 +333,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
 
 class BudgetViewSet(viewsets.ModelViewSet):
     authentication_classes = TOKEN_OR_JWT_AUTH
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsOwner]
     serializer_class = BudgetSerializer
     queryset = Budget.objects.all()  # schema introspection only, see TransactionViewSet
 

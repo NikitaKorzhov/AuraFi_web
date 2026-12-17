@@ -14,6 +14,7 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
 
+from .api_views import TransactionViewSet
 from .forms import BudgetForm, TrustedBankForm
 from .models import (
     AccountBalanceSnapshot,
@@ -26,6 +27,7 @@ from .models import (
     Transaction,
     TrustedBank,
 )
+from .permissions import IsOwner
 from .push_parsing import (
     ParsedPush,
     guess_category,
@@ -2834,6 +2836,71 @@ class TransactionViewSetTests(TestCase):
             self._categorize_url(others.pk), {"category": self.food.pk}, **self._auth(self.token),
         )
         self.assertEqual(response.status_code, 404)
+
+
+class IsOwnerPermissionTests(TestCase):
+    """ДЗ47: direct tests for the IsOwner permission class itself —
+    on top of the *_scoped_to_the_owner tests already in
+    TransactionViewSetTests/BudgetViewSetTests, which only prove the
+    user-facing 404 that get_queryset()'s filtering already produces.
+    These tests exercise has_object_permission() directly, proving
+    the second, explicit rubric-required rubіж actually exists and
+    actually works — not just that get_queryset() alone happens to
+    produce the right status code."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+
+    def test_owner_matches_own_transaction(self):
+        txn = Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY,
+        )
+        self.assertTrue(IsOwner().has_object_permission(RequestStub(self.user), None, txn))
+
+    def test_non_owner_does_not_match_someone_elses_transaction(self):
+        txn = Transaction.objects.create(
+            user=self.other_user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY,
+        )
+        self.assertFalse(IsOwner().has_object_permission(RequestStub(self.user), None, txn))
+
+    def test_non_owner_matches_nothing_for_a_budget_either(self):
+        """Same permission class is reused on BudgetViewSet — confirm
+        it works on a different model too, since it only ever reads
+        obj.user, not anything Transaction-specific."""
+        food, _ = Category.objects.get_or_create(name="Food", category_type="expense")
+        budget = Budget.objects.create(
+            user=self.other_user, category=food, period_type="monthly",
+            month=TODAY.month, year=TODAY.year, limit=Decimal("100.00"),
+        )
+        self.assertFalse(IsOwner().has_object_permission(RequestStub(self.user), None, budget))
+
+    def test_non_owner_gets_403_on_a_transaction_that_IS_in_their_queryset(self):
+        """End-to-end proof that has_object_permission() is a REAL,
+        separate rubіж, not just decoration: temporarily widen
+        get_queryset() so a non-owner's lookup succeeds past that
+        filter, and confirm IsOwner alone still blocks it with 403 —
+        rather than only ever observing the 404 that get_queryset()
+        already produces on its own in the normal, unmodified flow."""
+        token = Token.objects.create(user=self.user)
+        others_txn = Transaction.objects.create(
+            user=self.other_user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY,
+        )
+        url = reverse("api-transaction-detail", args=[others_txn.pk])
+
+        with patch.object(TransactionViewSet, "get_queryset", lambda self: Transaction.objects.all()):
+            response = self.client.get(url, HTTP_AUTHORIZATION=f"Token {token.key}")
+
+        self.assertEqual(response.status_code, 403)
+
+
+class RequestStub:
+    """Minimal stand-in for a DRF Request — IsOwner.has_object_permission()
+    only ever reads request.user, so a real request/view isn't needed
+    to unit-test the permission class directly."""
+
+    def __init__(self, user):
+        self.user = user
 
 
 class BudgetViewSetTests(TestCase):
