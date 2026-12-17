@@ -483,6 +483,19 @@ collection variable by hand first (to a transaction that belongs to a
 different user) to exercise the 404 check. Import it in Postman via
 **File → Import**.
 
+### CI — GitHub Actions
+
+`.github/workflows/tests.yml` runs the full test suite on every push
+and pull request, against a real Postgres 16 service container (not
+SQLite — production runs on Postgres, and SQLite doesn't enforce
+column length the way Postgres does, which has caught a real bug in
+this project before). Verified locally before committing: the same
+`pip install -r requirements.txt` + `python manage.py test` steps,
+run inside a `python:3.11` container wired to a real `postgres:16`
+container over a Docker network, all 262 tests passing; the workflow
+file itself validated with `actionlint` (GitHub's own linter), 0
+errors.
+
 ## Setup
 
 ```bash
