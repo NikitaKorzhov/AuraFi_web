@@ -56,6 +56,7 @@ INSTALLED_APPS = [
     'django.contrib.humanize',
     'rest_framework',
     'rest_framework.authtoken',
+    'django_filters',
     'drf_spectacular',
     'core',
     'transactions',
@@ -69,6 +70,21 @@ REST_FRAMEWORK = {
     # SPECTACULAR_SETTINGS below and the /api/schema/ + /api/docs/
     # routes in aurafi_web/urls.py).
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    # ДЗ 47 (Проєкт 2, Base п.1) explicitly asks for these as globals.
+    # In THIS project every view already sets its own
+    # authentication_classes/permission_classes (see TOKEN_OR_JWT_AUTH
+    # in transactions/api_views.py), which always overrides these —
+    # so today this changes nothing in practice. It's here as a
+    # secure-by-default fallback for any future view that forgets to
+    # set its own list (would otherwise silently become public), and
+    # to match the homework's own settings.py example.
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework.authentication.TokenAuthentication",
+        "rest_framework_simplejwt.authentication.JWTAuthentication",
+    ],
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticated",
+    ],
 }
 
 SPECTACULAR_SETTINGS = {
@@ -81,6 +97,13 @@ SPECTACULAR_SETTINGS = {
     # without this they'd otherwise also appear as (undocumented) paths
     # inside their own generated schema.
     "SERVE_INCLUDE_SCHEMA": False,
+    # Transaction.TYPE_CHOICES backs transaction_type on both
+    # TransactionSerializer (ДЗ 46) and the nested LinkedTransactionSerializer
+    # (ДЗ 45) — same field, same choices, but drf-spectacular warns about
+    # a naming ambiguity until pinned to one explicit component name.
+    "ENUM_NAME_OVERRIDES": {
+        "TransactionTypeEnum": "transactions.models.Transaction.TYPE_CHOICES",
+    },
 }
 
 # Contract with the phone app's push-forwarding service: how often it's

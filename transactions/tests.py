@@ -14,6 +14,7 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
 
+from .api_views import TransactionViewSet
 from .forms import BudgetForm, TrustedBankForm
 from .models import (
     AccountBalanceSnapshot,
@@ -26,6 +27,7 @@ from .models import (
     Transaction,
     TrustedBank,
 )
+from .permissions import IsOwner
 from .push_parsing import (
     ParsedPush,
     guess_category,
@@ -793,6 +795,101 @@ class LoginAPITests(TestCase):
 
         response = self.client.post(self.login_url, {"username": "alice", "password": "wrong"})
         self.assertEqual(response.status_code, 429)
+
+
+class JWTAuthTests(TestCase):
+    """ДЗ 47: JWT, added ALONGSIDE the existing Token auth above — not
+    a replacement. /api/token/ and /api/token/refresh/ are brand new
+    routes (aurafi_web/urls.py); every API view that already accepted
+    "Authorization: Token <token>" now also accepts "Authorization:
+    Bearer <access>" (TOKEN_OR_JWT_AUTH in api_views.py), with
+    TokenAuthentication still tried first."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="Str0ngPass!23")
+        self.token_url = reverse("token-obtain-pair")
+        self.refresh_url = reverse("token-refresh")
+        self.pushes_url = reverse("bank-push-list-create")
+
+    def _obtain_jwt(self):
+        response = self.client.post(
+            self.token_url, {"username": "alice", "password": "Str0ngPass!23"},
+        )
+        return response.json()
+
+    def test_obtain_jwt_token(self):
+        response = self.client.post(
+            self.token_url, {"username": "alice", "password": "Str0ngPass!23"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("access", response.json())
+        self.assertIn("refresh", response.json())
+
+    def test_wrong_password_is_rejected(self):
+        response = self.client.post(self.token_url, {"username": "alice", "password": "wrong"})
+        self.assertEqual(response.status_code, 401)
+
+    def test_refresh_token_issues_a_new_access_token(self):
+        tokens = self._obtain_jwt()
+
+        response = self.client.post(self.refresh_url, {"refresh": tokens["refresh"]})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("access", response.json())
+
+    def test_invalid_refresh_token_is_rejected(self):
+        response = self.client.post(self.refresh_url, {"refresh": "not-a-real-token"})
+        self.assertEqual(response.status_code, 401)
+
+    def test_jwt_access_token_works_on_an_existing_token_auth_endpoint(self):
+        """Proves JWT is additive: BankPushListCreateAPIView was built
+        for Token auth (ДЗ 45) and never touched for this change — a
+        JWT access token must work on it exactly like a DRF Token does."""
+        tokens = self._obtain_jwt()
+
+        response = self.client.get(self.pushes_url, HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_old_drf_token_still_works_unchanged(self):
+        """Regression guard: adding JWTAuthentication second in
+        TOKEN_OR_JWT_AUTH must not affect existing DRF Token clients
+        (e.g. the Android app) — TokenAuthentication is tried first
+        and still wins for "Authorization: Token <token>"."""
+        drf_token = Token.objects.create(user=self.user)
+
+        response = self.client.get(self.pushes_url, HTTP_AUTHORIZATION=f"Token {drf_token.key}")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_request_without_any_token_is_still_rejected(self):
+        response = self.client.get(self.pushes_url)
+        self.assertEqual(response.status_code, 401)
+
+    def test_jwt_access_token_works_with_isowner_on_v2_endpoints(self):
+        """Closes a real coverage gap: IsOwner (Homework 47, commit 2)
+        compares obj.user to request.user, and the other JWT tests
+        above only ever exercised JWT against endpoints that don't use
+        IsOwner (BankPushListCreateAPIView). JWTAuthentication.get_user()
+        returns a real User instance (verified against its source),
+        so this must behave identically to a DRF Token here — own
+        transaction visible, someone else's not."""
+        other_user = User.objects.create_user("bob", password="pass12345")
+        mine = Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY,
+        )
+        others = Transaction.objects.create(
+            user=other_user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY,
+        )
+        tokens = self._obtain_jwt()
+        auth = {"HTTP_AUTHORIZATION": f"Bearer {tokens['access']}"}
+
+        self.assertEqual(
+            self.client.get(reverse("api-transaction-detail", args=[mine.pk]), **auth).status_code, 200,
+        )
+        self.assertEqual(
+            self.client.get(reverse("api-transaction-detail", args=[others.pk]), **auth).status_code, 404,
+        )
 
 
 class DevicePingAPITests(TestCase):
@@ -2519,3 +2616,486 @@ class BankPushAPITriggersConversionTests(TestCase):
         self.assertEqual(first.status_code, 201)
         self.assertEqual(second.status_code, 200)
         self.assertEqual(Transaction.objects.count(), 1)
+
+
+class CategoryViewSetTests(TestCase):
+    """ДЗ 46 — GET/POST/PUT/PATCH/DELETE /api/v2/categories/ via
+    CategoryViewSet (ModelViewSet + DefaultRouter). Global catalog —
+    same as GET /api/banks/, no per-user scoping."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.token = Token.objects.create(user=self.user)
+        self.list_url = reverse("api-category-list")
+
+    @staticmethod
+    def _auth(token):
+        return {"HTTP_AUTHORIZATION": f"Token {token.key}"}
+
+    def _detail_url(self, category_id):
+        return reverse("api-category-detail", args=[category_id])
+
+    def test_list_without_a_token_is_rejected(self):
+        self.assertEqual(self.client.get(self.list_url).status_code, 401)
+
+    def test_create_list_retrieve_update_partial_update_delete(self):
+        create = self.client.post(
+            self.list_url, {"name": "Groceries", "category_type": "expense"}, **self._auth(self.token),
+        )
+        self.assertEqual(create.status_code, 201)
+        category_id = create.json()["id"]
+
+        # Global catalog — the seed migration already ships a few
+        # default categories, so assert "ours is in there" rather than
+        # an exact count.
+        listed = self.client.get(self.list_url, **self._auth(self.token))
+        self.assertEqual(listed.status_code, 200)
+        self.assertIn("Groceries", [c["name"] for c in listed.json()])
+
+        retrieved = self.client.get(self._detail_url(category_id), **self._auth(self.token))
+        self.assertEqual(retrieved.status_code, 200)
+        self.assertEqual(retrieved.json()["name"], "Groceries")
+
+        put = self.client.put(
+            self._detail_url(category_id),
+            {"name": "Supermarket", "category_type": "expense"},
+            content_type="application/json",
+            **self._auth(self.token),
+        )
+        self.assertEqual(put.status_code, 200)
+        self.assertEqual(put.json()["name"], "Supermarket")
+
+        patch = self.client.patch(
+            self._detail_url(category_id),
+            {"icon": "🍎"},
+            content_type="application/json",
+            **self._auth(self.token),
+        )
+        self.assertEqual(patch.status_code, 200)
+        self.assertEqual(patch.json()["icon"], "🍎")
+
+        delete = self.client.delete(self._detail_url(category_id), **self._auth(self.token))
+        self.assertEqual(delete.status_code, 204)
+        self.assertEqual(Category.objects.filter(pk=category_id).count(), 0)
+
+
+class TransactionViewSetTests(TestCase):
+    """ДЗ 46 — GET/POST/PUT/PATCH/DELETE /api/v2/transactions/, plus
+    the "categorize" @action and the transaction_type/category query
+    filters."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+        self.token = Token.objects.create(user=self.user)
+        self.food, _ = Category.objects.get_or_create(name="Food", category_type="expense")
+        self.salary, _ = Category.objects.get_or_create(name="Salary", category_type="income")
+        self.list_url = reverse("api-transaction-list")
+
+    @staticmethod
+    def _auth(token):
+        return {"HTTP_AUTHORIZATION": f"Token {token.key}"}
+
+    def _detail_url(self, transaction_id):
+        return reverse("api-transaction-detail", args=[transaction_id])
+
+    def _categorize_url(self, transaction_id):
+        return reverse("api-transaction-categorize", args=[transaction_id])
+
+    def test_list_without_a_token_is_rejected(self):
+        self.assertEqual(self.client.get(self.list_url).status_code, 401)
+
+    def test_list_only_shows_the_current_users_transactions(self):
+        Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("10.00"), date=TODAY,
+        )
+        Transaction.objects.create(
+            user=self.other_user, transaction_type="expense", amount=Decimal("20.00"), date=TODAY,
+        )
+
+        response = self.client.get(self.list_url, **self._auth(self.token))
+
+        self.assertEqual(len(response.json()), 1)
+
+    def test_create_sets_user_from_the_token_not_the_request_body(self):
+        """perform_create() — a client can't impersonate another user
+        even by explicitly sending a "user" field, because the
+        serializer doesn't expose one at all."""
+        response = self.client.post(
+            self.list_url,
+            {"transaction_type": "expense", "amount": "15.50", "date": str(TODAY), "user": self.other_user.pk},
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 201)
+        txn = Transaction.objects.get(pk=response.json()["id"])
+        self.assertEqual(txn.user, self.user)
+
+    def test_create_rejects_a_zero_or_negative_amount(self):
+        response = self.client.post(
+            self.list_url,
+            {"transaction_type": "expense", "amount": "0.00", "date": str(TODAY)},
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("amount", response.json())
+
+    def test_create_rejects_a_suspiciously_large_expense(self):
+        """Mirrors Transaction.clean()'s own rule - duplicated in
+        TransactionSerializer.validate() so this is a clean 400, not
+        an unhandled django.core.exceptions.ValidationError (500)
+        from inside .save()."""
+        response = self.client.post(
+            self.list_url,
+            {"transaction_type": "expense", "amount": "200000.00", "date": str(TODAY)},
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("amount", response.json())
+
+    def test_create_rejects_a_category_whose_type_does_not_match(self):
+        response = self.client.post(
+            self.list_url,
+            {"transaction_type": "income", "amount": "5.00", "date": str(TODAY), "category": self.food.pk},
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("category", response.json())
+
+    def test_retrieve_update_partial_update_delete_are_scoped_to_the_owner(self):
+        mine = Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("10.00"), date=TODAY,
+        )
+        others = Transaction.objects.create(
+            user=self.other_user, transaction_type="expense", amount=Decimal("20.00"), date=TODAY,
+        )
+
+        self.assertEqual(self.client.get(self._detail_url(mine.pk), **self._auth(self.token)).status_code, 200)
+        self.assertEqual(self.client.get(self._detail_url(others.pk), **self._auth(self.token)).status_code, 404)
+
+        patch = self.client.patch(
+            self._detail_url(mine.pk), {"amount": "12.34"}, content_type="application/json", **self._auth(self.token),
+        )
+        self.assertEqual(patch.status_code, 200)
+        self.assertEqual(patch.json()["amount"], "12.34")
+
+        self.assertEqual(
+            self.client.patch(
+                self._detail_url(others.pk), {"amount": "1.00"}, content_type="application/json", **self._auth(self.token),
+            ).status_code,
+            404,
+        )
+
+        delete = self.client.delete(self._detail_url(mine.pk), **self._auth(self.token))
+        self.assertEqual(delete.status_code, 204)
+        self.assertEqual(Transaction.objects.filter(pk=mine.pk).count(), 0)
+
+    def test_filter_by_transaction_type(self):
+        Transaction.objects.create(user=self.user, transaction_type="income", amount=Decimal("5.00"), date=TODAY)
+        Transaction.objects.create(user=self.user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY)
+
+        response = self.client.get(self.list_url, {"transaction_type": "income"}, **self._auth(self.token))
+
+        self.assertEqual(len(response.json()), 1)
+        self.assertEqual(response.json()[0]["transaction_type"], "income")
+
+    def test_filter_by_category(self):
+        Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY, category=self.food,
+        )
+        Transaction.objects.create(user=self.user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY)
+
+        response = self.client.get(self.list_url, {"category": self.food.pk}, **self._auth(self.token))
+
+        self.assertEqual(len(response.json()), 1)
+
+    def test_ordering_by_amount(self):
+        small = Transaction.objects.create(user=self.user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY)
+        large = Transaction.objects.create(user=self.user, transaction_type="expense", amount=Decimal("50.00"), date=TODAY)
+
+        ascending = self.client.get(self.list_url, {"ordering": "amount"}, **self._auth(self.token)).json()
+        self.assertEqual([t["id"] for t in ascending], [small.pk, large.pk])
+
+        descending = self.client.get(self.list_url, {"ordering": "-amount"}, **self._auth(self.token)).json()
+        self.assertEqual([t["id"] for t in descending], [large.pk, small.pk])
+
+    def test_search_by_description(self):
+        Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY, description="Coffee shop",
+        )
+        Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY, description="Taxi ride",
+        )
+
+        response = self.client.get(self.list_url, {"search": "coffee"}, **self._auth(self.token))
+
+        self.assertEqual(len(response.json()), 1)
+        self.assertEqual(response.json()[0]["description"], "Coffee shop")
+
+    def test_categorize_action_sets_the_category(self):
+        txn = Transaction.objects.create(user=self.user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY)
+
+        response = self.client.post(
+            self._categorize_url(txn.pk), {"category": self.food.pk}, **self._auth(self.token),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        txn.refresh_from_db()
+        self.assertEqual(txn.category, self.food)
+
+    def test_categorize_action_rejects_a_mismatched_category_type(self):
+        txn = Transaction.objects.create(user=self.user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY)
+
+        response = self.client.post(
+            self._categorize_url(txn.pk), {"category": self.salary.pk}, **self._auth(self.token),
+        )
+
+        self.assertEqual(response.status_code, 400)
+        txn.refresh_from_db()
+        self.assertIsNone(txn.category)
+
+    def test_categorize_action_cannot_be_used_on_someone_elses_transaction(self):
+        others = Transaction.objects.create(
+            user=self.other_user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY,
+        )
+        response = self.client.post(
+            self._categorize_url(others.pk), {"category": self.food.pk}, **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_monthly_report_matches_get_monthly_stats_directly(self):
+        """Not new business logic — this action just exposes
+        Transaction.get_monthly_stats() (already used by the web
+        report and by StatisticsAPIView) over the API."""
+        Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("1000.00"), date=TODAY, category=self.salary,
+        )
+        Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("300.00"), date=TODAY, category=self.food,
+        )
+
+        response = self.client.get(
+            reverse("api-transaction-monthly-report"),
+            {"month": TODAY.month, "year": TODAY.year},
+            **self._auth(self.token),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        expected = Transaction.get_monthly_stats(self.user, TODAY.month, TODAY.year)
+        self.assertEqual(Decimal(response.json()["income"]), expected["income"])
+        self.assertEqual(Decimal(response.json()["expense"]), expected["expense"])
+        self.assertEqual(Decimal(response.json()["balance"]), expected["balance"])
+
+    def test_monthly_report_defaults_year_to_the_current_one(self):
+        Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("50.00"), date=TODAY,
+        )
+        response = self.client.get(
+            reverse("api-transaction-monthly-report"), {"month": TODAY.month}, **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Decimal(response.json()["income"]), Decimal("50.00"))
+
+    def test_monthly_report_without_a_month_is_rejected(self):
+        response = self.client.get(reverse("api-transaction-monthly-report"), **self._auth(self.token))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("month", response.json())
+
+    def test_monthly_report_rejects_a_month_out_of_range(self):
+        response = self.client.get(
+            reverse("api-transaction-monthly-report"), {"month": 13}, **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_monthly_report_rejects_a_non_numeric_month(self):
+        response = self.client.get(
+            reverse("api-transaction-monthly-report"), {"month": "abc"}, **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_monthly_report_is_scoped_to_the_current_user(self):
+        Transaction.objects.create(
+            user=self.other_user, transaction_type="income", amount=Decimal("99999.00"), date=TODAY,
+        )
+        response = self.client.get(
+            reverse("api-transaction-monthly-report"), {"month": TODAY.month, "year": TODAY.year},
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Decimal(response.json()["income"]), Decimal("0"))
+
+    def test_monthly_report_without_a_token_is_rejected(self):
+        response = self.client.get(reverse("api-transaction-monthly-report"), {"month": TODAY.month})
+        self.assertEqual(response.status_code, 401)
+
+
+class IsOwnerPermissionTests(TestCase):
+    """ДЗ47: direct tests for the IsOwner permission class itself —
+    on top of the *_scoped_to_the_owner tests already in
+    TransactionViewSetTests/BudgetViewSetTests, which only prove the
+    user-facing 404 that get_queryset()'s filtering already produces.
+    These tests exercise has_object_permission() directly, proving
+    the second, explicit rubric-required gate actually exists and
+    actually works — not just that get_queryset() alone happens to
+    produce the right status code."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+
+    def test_owner_matches_own_transaction(self):
+        txn = Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY,
+        )
+        self.assertTrue(IsOwner().has_object_permission(RequestStub(self.user), None, txn))
+
+    def test_non_owner_does_not_match_someone_elses_transaction(self):
+        txn = Transaction.objects.create(
+            user=self.other_user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY,
+        )
+        self.assertFalse(IsOwner().has_object_permission(RequestStub(self.user), None, txn))
+
+    def test_non_owner_matches_nothing_for_a_budget_either(self):
+        """Same permission class is reused on BudgetViewSet — confirm
+        it works on a different model too, since it only ever reads
+        obj.user, not anything Transaction-specific."""
+        food, _ = Category.objects.get_or_create(name="Food", category_type="expense")
+        budget = Budget.objects.create(
+            user=self.other_user, category=food, period_type="monthly",
+            month=TODAY.month, year=TODAY.year, limit=Decimal("100.00"),
+        )
+        self.assertFalse(IsOwner().has_object_permission(RequestStub(self.user), None, budget))
+
+    def test_non_owner_gets_403_on_a_transaction_that_IS_in_their_queryset(self):
+        """End-to-end proof that has_object_permission() is a REAL,
+        separate gate, not just decoration: temporarily widen
+        get_queryset() so a non-owner's lookup succeeds past that
+        filter, and confirm IsOwner alone still blocks it with 403 —
+        rather than only ever observing the 404 that get_queryset()
+        already produces on its own in the normal, unmodified flow."""
+        token = Token.objects.create(user=self.user)
+        others_txn = Transaction.objects.create(
+            user=self.other_user, transaction_type="expense", amount=Decimal("5.00"), date=TODAY,
+        )
+        url = reverse("api-transaction-detail", args=[others_txn.pk])
+
+        with patch.object(TransactionViewSet, "get_queryset", lambda self: Transaction.objects.all()):
+            response = self.client.get(url, HTTP_AUTHORIZATION=f"Token {token.key}")
+
+        self.assertEqual(response.status_code, 403)
+
+
+class RequestStub:
+    """Minimal stand-in for a DRF Request — IsOwner.has_object_permission()
+    only ever reads request.user, so a real request/view isn't needed
+    to unit-test the permission class directly."""
+
+    def __init__(self, user):
+        self.user = user
+
+
+class BudgetViewSetTests(TestCase):
+    """ДЗ 46 — GET/POST/PUT/PATCH/DELETE /api/v2/budgets/, plus the
+    "status" @action and the by-hand unique-together check."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+        self.token = Token.objects.create(user=self.user)
+        self.food, _ = Category.objects.get_or_create(name="Food", category_type="expense")
+        self.list_url = reverse("api-budget-list")
+
+    @staticmethod
+    def _auth(token):
+        return {"HTTP_AUTHORIZATION": f"Token {token.key}"}
+
+    def _detail_url(self, budget_id):
+        return reverse("api-budget-detail", args=[budget_id])
+
+    def _status_url(self, budget_id):
+        return reverse("api-budget-status", args=[budget_id])
+
+    def test_list_without_a_token_is_rejected(self):
+        self.assertEqual(self.client.get(self.list_url).status_code, 401)
+
+    def test_list_only_shows_the_current_users_budgets(self):
+        Budget.objects.create(user=self.user, category=self.food, period_type="monthly", month=1, year=2026, limit=Decimal("100"))
+        Budget.objects.create(user=self.other_user, category=self.food, period_type="monthly", month=1, year=2026, limit=Decimal("100"))
+
+        response = self.client.get(self.list_url, **self._auth(self.token))
+
+        self.assertEqual(len(response.json()), 1)
+
+    def test_create_sets_user_from_the_token(self):
+        response = self.client.post(
+            self.list_url,
+            {"category": self.food.pk, "period_type": "monthly", "month": 1, "year": 2026, "limit": "500.00"},
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 201)
+        budget = Budget.objects.get(pk=response.json()["id"])
+        self.assertEqual(budget.user, self.user)
+
+    def test_monthly_budget_without_month_or_year_is_rejected(self):
+        response = self.client.post(
+            self.list_url,
+            {"category": self.food.pk, "period_type": "monthly", "limit": "500.00"},
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_duplicate_budget_for_the_same_category_and_period_is_rejected(self):
+        """Mirrors BudgetForm's own documented gotcha: `user` isn't a
+        serializer field, so DRF's auto UniqueTogetherValidator never
+        fires on its own here - validate() must check by hand, or this
+        would otherwise 500 on the DB's unique_together constraint."""
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly", month=1, year=2026, limit=Decimal("100"),
+        )
+
+        response = self.client.post(
+            self.list_url,
+            {"category": self.food.pk, "period_type": "monthly", "month": 1, "year": 2026, "limit": "500.00"},
+            **self._auth(self.token),
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Budget.objects.filter(user=self.user).count(), 1)
+
+    def test_updating_a_budget_does_not_collide_with_itself(self):
+        """The duplicate check above must exclude self.instance when
+        updating, or every PATCH to an unchanged budget would 400
+        against its own existing row."""
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly", month=1, year=2026, limit=Decimal("100"),
+        )
+
+        response = self.client.patch(
+            self._detail_url(budget.pk), {"limit": "150.00"}, content_type="application/json", **self._auth(self.token),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["limit"], "150.00")
+
+    def test_retrieve_and_delete_are_scoped_to_the_owner(self):
+        others = Budget.objects.create(
+            user=self.other_user, category=self.food, period_type="monthly", month=1, year=2026, limit=Decimal("100"),
+        )
+
+        self.assertEqual(self.client.get(self._detail_url(others.pk), **self._auth(self.token)).status_code, 404)
+        self.assertEqual(self.client.delete(self._detail_url(others.pk), **self._auth(self.token)).status_code, 404)
+
+    def test_status_action_matches_the_model_methods(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly",
+            month=TODAY.month, year=TODAY.year, limit=Decimal("100.00"),
+        )
+        Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("30.00"), date=TODAY, category=self.food,
+        )
+
+        response = self.client.get(self._status_url(budget.pk), **self._auth(self.token))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Decimal(response.json()["spent"]), budget.get_spent())
+        self.assertEqual(Decimal(response.json()["remaining"]), budget.get_remaining())
+        self.assertEqual(response.json()["is_exceeded"], budget.is_exceeded())
