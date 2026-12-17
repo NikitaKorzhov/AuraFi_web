@@ -2844,7 +2844,7 @@ class IsOwnerPermissionTests(TestCase):
     TransactionViewSetTests/BudgetViewSetTests, which only prove the
     user-facing 404 that get_queryset()'s filtering already produces.
     These tests exercise has_object_permission() directly, proving
-    the second, explicit rubric-required rubіж actually exists and
+    the second, explicit rubric-required gate actually exists and
     actually works — not just that get_queryset() alone happens to
     produce the right status code."""
 
@@ -2877,7 +2877,7 @@ class IsOwnerPermissionTests(TestCase):
 
     def test_non_owner_gets_403_on_a_transaction_that_IS_in_their_queryset(self):
         """End-to-end proof that has_object_permission() is a REAL,
-        separate rubіж, not just decoration: temporarily widen
+        separate gate, not just decoration: temporarily widen
         get_queryset() so a non-owner's lookup succeeds past that
         filter, and confirm IsOwner alone still blocks it with 403 —
         rather than only ever observing the 404 that get_queryset()
