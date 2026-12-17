@@ -1,6 +1,7 @@
 Django==4.2.30
 djangorestframework==3.16.1
 djangorestframework-simplejwt==5.5.1
+django-filter==25.1
 drf-spectacular==0.30.0
 python-dotenv==1.0.1
 gunicorn==23.0.0

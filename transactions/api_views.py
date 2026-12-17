@@ -5,6 +5,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import filters, serializers as drf_serializers
 from rest_framework import status, viewsets
@@ -283,26 +284,25 @@ class TransactionViewSet(viewsets.ModelViewSet):
     # uses, and always scoped to request.user.
     queryset = Transaction.objects.all()
 
-    # ДЗ 46, бонус: сортування (?ordering=amount / ?ordering=-amount)
-    # і пошук (?search=<текст>) готовими засобами DRF, на додачу до
-    # ручної фільтрації нижче. Без query-параметра queryset лишається
-    # у своєму природному порядку (Transaction.Meta.ordering).
-    filter_backends = [filters.OrderingFilter, filters.SearchFilter]
+    # ДЗ 47: DjangoFilterBackend replaces the hand-written
+    # get_queryset() filtering ДЗ 46 had (?transaction_type=,
+    # ?category=) — same two query params, same behavior, but
+    # declared instead of hand-rolled. Two wins that manual filtering
+    # in get_queryset() couldn't give for free: (1) drf-spectacular
+    # can only see filter params it can introspect from a backend's
+    # declared fields, not from a bare request.query_params.get(...)
+    # call, so these now actually show up as documented query params
+    # in Swagger; (2) one less place to keep two filtering mechanisms
+    # for the same fields in sync. OrderingFilter/SearchFilter (ДЗ 46
+    # bonus) stay as they were — DjangoFilterBackend only replaces the
+    # exact-match filtering, not sorting/search.
+    filter_backends = [DjangoFilterBackend, filters.OrderingFilter, filters.SearchFilter]
+    filterset_fields = ["transaction_type", "category"]
     ordering_fields = ["date", "amount"]
     search_fields = ["description"]
 
     def get_queryset(self):
-        # ДЗ 46, завдання 5 (фільтрація через get_queryset()):
-        #   GET /api/v2/transactions/?transaction_type=expense
-        #   GET /api/v2/transactions/?category=3
-        queryset = Transaction.objects.filter(user=self.request.user).select_related("category")
-        transaction_type = self.request.query_params.get("transaction_type")
-        if transaction_type in ("income", "expense"):
-            queryset = queryset.filter(transaction_type=transaction_type)
-        category_id = self.request.query_params.get("category")
-        if category_id:
-            queryset = queryset.filter(category_id=category_id)
-        return queryset
+        return Transaction.objects.filter(user=self.request.user).select_related("category")
 
     def perform_create(self, serializer):
         # ДЗ 46, завдання 6: user comes only from the authenticated
