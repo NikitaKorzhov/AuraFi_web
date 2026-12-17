@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% load humanize %}
+
+{% block subnav %}{% include "transactions/_subnav.html" %}{% endblock %}
+
+{% block content %}
+    <form method="post" class="txn-form" novalidate>
+        {% csrf_token %}
+
+        {% if form.non_field_errors %}
+            <p class="field-errors">{{ form.non_field_errors }}</p>
+        {% endif %}
+
+        {% for field in form %}
+            <div class="form-row">
+                {{ field.label_tag }}
+                {{ field }}
+                {% if field.errors %}
+                    <p class="field-errors">{{ field.errors|striptags }}</p>
+                {% endif %}
+            </div>
+        {% endfor %}
+
+        <div class="form-actions">
+            <button type="submit" class="button">Save</button>
+            {% if transaction %}
+                <a href="{% url 'transactions:transaction_detail' transaction.id %}" class="button secondary">Cancel</a>
+            {% else %}
+                <a href="{% url 'transactions:transactions_list' %}" class="button secondary">Cancel</a>
+            {% endif %}
+        </div>
+    </form>
+
+    <p class="muted" style="margin-top: 1rem;">
+        Don't see the category you need? <a href="{% url 'transactions:category_list' %}">Manage categories</a>.
+    </p>
+
+    {{ categories_json|json_script:"categories-data" }}
+    <script>
+        (function () {
+            var typeSelect = document.getElementById("id_transaction_type");
+            var categorySelect = document.getElementById("id_category");
+            var dataEl = document.getElementById("categories-data");
+            if (!typeSelect || !categorySelect || !dataEl) return;
+
+            var categories = JSON.parse(dataEl.textContent);
+
+            function renderCategoryOptions() {
+                var selectedType = typeSelect.value;
+                var toRestore = categorySelect.value;
+
+                categorySelect.innerHTML = "";
+                categorySelect.appendChild(new Option("— Select a category —", ""));
+
+                categories
+                    .filter(function (c) { return c.category_type === selectedType; })
+                    .forEach(function (c) {
+                        var value = String(c.id);
+                        categorySelect.appendChild(new Option(c.name, value, false, value === toRestore));
+                    });
+            }
+
+            typeSelect.addEventListener("change", renderCategoryOptions);
+            renderCategoryOptions();
+        })();
+    </script>
+{% endblock %}

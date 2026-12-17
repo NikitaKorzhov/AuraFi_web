@@ -17,7 +17,7 @@ the Django-models lesson, this project will define its own Expense Tracker
 schema (users/categories/transactions/budgets) — the same domain as AuraFi,
 modeled fresh through Django ORM, with its own database.
 
-## Current state — Homework 37 + Homework 38 (all levels) + Homework 39 + Homework 40
+## Current state — Homework 37 + Homework 38 (all levels) + Homework 39 + Homework 40 + Homework 41
 
 Homework 37 added the `core` app (two static pages):
 
@@ -183,18 +183,41 @@ pip install -r requirements.txt
 
 ## Run
 
+One command (creates the venv if needed, installs dependencies, migrates,
+runs the dev server in the foreground):
+
+```bash
+./run.sh
+```
+
+Or manually:
+
 ```bash
 python manage.py migrate
-python manage.py createsuperuser   # once, to use /admin/
+python manage.py createsuperuser   # once, to use /admin/ — not needed for /app/ login
 python manage.py runserver
 ```
 
-Then open:
-- http://127.0.0.1:8000/admin/ — admin site (manage Categories, Transactions, Budgets, Accounts)
-- http://127.0.0.1:8000/ — home page
-- http://127.0.0.1:8000/about/ — about page
-- http://127.0.0.1:8000/app/ — expense tracker home
-- http://127.0.0.1:8000/app/transactions/ — all transactions
+### Test account (Homework 41 — login required)
+
+Every `/app/...` page now requires being logged in (personal finance data).
+A regular (non-staff) test account already exists in `db.sqlite3`:
+
+- **Username:** `devtester`
+- **Password:** `devtester123`
+
+Log in at http://127.0.0.1:8000/accounts/login/ — logging out is the "Log
+out" button in the top-right nav. This account is **not** a superuser and
+can't access `/admin/`; run `python manage.py createsuperuser` separately
+for that.
+
+Then open (after logging in):
+- http://127.0.0.1:8000/admin/ — admin site, superuser only (manage Categories, Transactions, Budgets, Accounts)
+- http://127.0.0.1:8000/ — home page (public, no login needed)
+- http://127.0.0.1:8000/about/ — about page (public)
+- http://127.0.0.1:8000/app/ — expense tracker dashboard
+- http://127.0.0.1:8000/app/transactions/ — all transactions (create/edit/delete)
+- http://127.0.0.1:8000/app/categories/ — income/expense categories (create/edit/delete)
 - http://127.0.0.1:8000/app/income/ — income only
 - http://127.0.0.1:8000/app/expenses/ — expenses only
 - http://127.0.0.1:8000/app/budgets/ — budgets

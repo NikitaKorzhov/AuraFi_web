@@ -6,9 +6,21 @@ from django.db import models
 class Category(models.Model):
     """Categories: food, transport, entertainment, etc. — a shared catalog,
     not scoped to any one user (mirrors AuraFi's console-app `categories`
-    table, which is also a shared catalog read by every user)."""
+    table, which is also a shared catalog read by every user).
+
+    Each category belongs to exactly one transaction type — income
+    categories (salary, freelance, ...) and expense categories (food,
+    transport, ...) are kept as two separate, independently editable
+    lists so a transaction only ever offers categories that make sense
+    for the type the user picked."""
+
+    TYPE_CHOICES = [
+        ("income", "Income"),
+        ("expense", "Expense"),
+    ]
 
     name = models.CharField(max_length=50)
+    category_type = models.CharField(max_length=10, choices=TYPE_CHOICES, default="expense")
     description = models.TextField(blank=True)
     icon = models.CharField(max_length=20, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -16,7 +28,8 @@ class Category(models.Model):
     class Meta:
         verbose_name = "Category"
         verbose_name_plural = "Categories"
-        ordering = ["name"]
+        ordering = ["category_type", "name"]
+        unique_together = ["name", "category_type"]
 
     def __str__(self):
         return self.name

@@ -34,8 +34,8 @@
                 {% for t in recent_transactions %}
                     <tr>
                         <td>{{ t.date }}</td>
-                        <td>{{ t.category }}</td>
-                        <td class="type-{{ t.type }}">{{ t.type }}</td>
+                        <td>{{ t.category|default:"Uncategorized" }}</td>
+                        <td><span class="badge badge-{{ t.transaction_type }}">{{ t.get_transaction_type_display }}</span></td>
                         <td>{{ t.amount|floatformat:2|intcomma }} UAH</td>
                         <td><a href="{% url 'transactions:transaction_detail' t.id %}">Details</a></td>
                     </tr>

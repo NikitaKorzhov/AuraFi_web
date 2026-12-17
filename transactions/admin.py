@@ -5,7 +5,8 @@ from .models import Account, Budget, Category, Transaction
 
 @admin.register(Category)
 class CategoryAdmin(admin.ModelAdmin):
-    list_display = ["name", "icon", "transaction_count"]
+    list_display = ["name", "category_type", "icon", "transaction_count"]
+    list_filter = ["category_type"]
     search_fields = ["name"]
 
     def transaction_count(self, obj):

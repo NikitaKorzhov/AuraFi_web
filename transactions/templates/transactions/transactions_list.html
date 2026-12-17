@@ -4,12 +4,31 @@
 {% block subnav %}{% include "transactions/_subnav.html" %}{% endblock %}
 
 {% block content %}
-    {% if request.resolver_match.url_name == "transactions_list" %}
-        <div class="filters">
-            <a href="{% url 'transactions:transactions_list' %}" class="filter-btn {% if not type_filter %}active{% endif %}">All</a>
-            <a href="?type=income" class="filter-btn {% if type_filter == 'income' %}active{% endif %}">Income</a>
-            <a href="?type=expense" class="filter-btn {% if type_filter == 'expense' %}active{% endif %}">Expense</a>
+    <div class="list-toolbar">
+        {% if request.resolver_match.url_name == "transactions_list" %}
+            <div class="filters">
+                <a href="{% url 'transactions:transactions_list' %}" class="filter-btn {% if not type_filter %}active{% endif %}">All</a>
+                <a href="?type=income" class="filter-btn {% if type_filter == 'income' %}active{% endif %}">Income</a>
+                <a href="?type=expense" class="filter-btn {% if type_filter == 'expense' %}active{% endif %}">Expense</a>
+            </div>
+        {% endif %}
+        <div class="toolbar-actions">
+            {% if request.resolver_match.url_name == "transactions_list" %}
+                <a href="{% url 'transactions:export_transactions_csv' %}?{{ request.GET.urlencode }}" class="button secondary">⬇ Export CSV</a>
+            {% endif %}
+            <a href="{% url 'transactions:transaction_create' %}" class="button">+ New transaction</a>
         </div>
+    </div>
+
+    {% if request.resolver_match.url_name == "transactions_list" %}
+        <form method="get" class="convert-form">
+            <input type="hidden" name="type" value="{{ type_filter }}">
+            <label>
+                Search description
+                <input type="text" name="search" value="{{ search|default:'' }}" class="field" placeholder="e.g. groceries">
+            </label>
+            <button type="submit">Search</button>
+        </form>
     {% endif %}
 
     {% if total is not None %}
@@ -17,29 +36,67 @@
     {% endif %}
 
     {% if transactions %}
-        <div class="table-wrap">
-            <table>
-                <tr>
-                    <th>Date</th>
-                    <th>Category</th>
-                    <th>Type</th>
-                    <th>Amount</th>
-                    <th>Description</th>
-                    <th>Action</th>
-                </tr>
-                {% for t in transactions %}
+        <form method="post" action="{% url 'transactions:transaction_bulk_recategorize' %}" id="bulk-form">
+            {% csrf_token %}
+            <input type="hidden" name="querystring" value="{{ request.GET.urlencode }}">
+
+            {% if request.resolver_match.url_name == "transactions_list" and categories %}
+                <div class="bulk-toolbar">
+                    <select name="category" class="field">
+                        {% for c in categories %}
+                            <option value="{{ c.id }}">{{ c.name }} ({{ c.get_category_type_display }})</option>
+                        {% endfor %}
+                    </select>
+                    <button type="submit" class="button secondary">Apply category to selected</button>
+                </div>
+            {% endif %}
+
+            <div class="table-wrap">
+                <table>
                     <tr>
-                        <td>{{ t.date }}</td>
-                        <td>{{ t.category }}</td>
-                        <td class="type-{{ t.type }}">{{ t.type }}</td>
-                        <td>{{ t.amount|floatformat:2|intcomma }} UAH</td>
-                        <td>{{ t.description }}</td>
-                        <td><a href="{% url 'transactions:transaction_detail' t.id %}">View</a></td>
+                        {% if request.resolver_match.url_name == "transactions_list" %}
+                            <th><input type="checkbox" id="select-all"></th>
+                        {% endif %}
+                        <th>Date</th>
+                        <th>Category</th>
+                        <th>Type</th>
+                        <th>Amount</th>
+                        <th>Description</th>
+                        <th>Action</th>
                     </tr>
-                {% endfor %}
-            </table>
-        </div>
+                    {% for t in transactions %}
+                        <tr>
+                            {% if request.resolver_match.url_name == "transactions_list" %}
+                                <td><input type="checkbox" name="transaction_ids" value="{{ t.id }}" class="row-checkbox"></td>
+                            {% endif %}
+                            <td>{{ t.date }}</td>
+                            <td>{{ t.category|default:"Uncategorized" }}</td>
+                            <td><span class="badge badge-{{ t.transaction_type }}">{{ t.get_transaction_type_display }}</span></td>
+                            <td>{{ t.amount|floatformat:2|intcomma }} UAH</td>
+                            <td>{{ t.description }}</td>
+                            <td class="row-actions">
+                                <a href="{% url 'transactions:transaction_detail' t.id %}">View</a>
+                                <a href="{% url 'transactions:transaction_update' t.id %}">Edit</a>
+                                <a href="{% url 'transactions:transaction_delete' t.id %}" class="delete">Delete</a>
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </table>
+            </div>
+        </form>
     {% else %}
         <p class="muted">No transactions found.</p>
     {% endif %}
+
+    <script>
+        (function () {
+            var selectAll = document.getElementById("select-all");
+            if (!selectAll) return;
+            selectAll.addEventListener("change", function () {
+                document.querySelectorAll(".row-checkbox").forEach(function (cb) {
+                    cb.checked = selectAll.checked;
+                });
+            });
+        })();
+    </script>
 {% endblock %}

@@ -54,6 +54,9 @@ MIDDLEWARE = [
 
 ROOT_URLCONF = 'aurafi_web.urls'
 
+LOGIN_URL = 'login'
+LOGIN_REDIRECT_URL = 'transactions:home'
+
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
