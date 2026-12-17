@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import BankPush, Transaction, TrustedBank
+from .models import BankPush, Budget, Category, Transaction, TrustedBank
 
 
 class LinkedTransactionSerializer(serializers.ModelSerializer):
@@ -37,6 +37,111 @@ class TrustedBankSerializer(serializers.ModelSerializer):
     class Meta:
         model = TrustedBank
         fields = ["id", "name", "app_package"]
+
+
+class CategorySerializer(serializers.ModelSerializer):
+    """ДЗ 46 — CategoryViewSet. Category is a shared, global catalog
+    (not scoped to a user, see Category's own docstring), so unlike
+    Transaction/Budget below there's no ownership to enforce here."""
+
+    class Meta:
+        model = Category
+        fields = ["id", "name", "category_type", "description", "icon"]
+        read_only_fields = ["id"]
+
+
+class TransactionSerializer(serializers.ModelSerializer):
+    """ДЗ 46 — TransactionViewSet. `user` is deliberately not a field:
+    it's set in TransactionViewSet.perform_create() from the
+    authenticated request, never taken from client input (same reason
+    BankPushSerializer never exposes a client-settable `user`)."""
+
+    class Meta:
+        model = Transaction
+        fields = ["id", "transaction_type", "category", "amount", "date", "description", "created_at"]
+        read_only_fields = ["id", "created_at"]
+
+    def validate_amount(self, value):
+        # Mirrors TransactionForm.clean_amount() — Transaction.clean()
+        # (called from Model.save()) would also catch this, but only
+        # as an unhandled django.core.exceptions.ValidationError at
+        # save() time, which DRF doesn't translate into a clean 400 on
+        # its own (see validate() below for the same reasoning applied
+        # to the expense cap).
+        if value <= 0:
+            raise serializers.ValidationError("Amount must be greater than zero")
+        return value
+
+    def validate(self, attrs):
+        transaction_type = attrs.get("transaction_type", getattr(self.instance, "transaction_type", None))
+        amount = attrs.get("amount", getattr(self.instance, "amount", None))
+        category = attrs.get("category", getattr(self.instance, "category", None))
+
+        if transaction_type == "expense" and amount is not None and amount > 100000:
+            # Transaction.clean()'s own rule — duplicated here so a
+            # client gets a 400 with a field error, not a 500 from an
+            # uncaught ValidationError inside .save().
+            raise serializers.ValidationError({"amount": "Suspiciously large expense: more than 100,000 ₴"})
+
+        if transaction_type and category and category.category_type != transaction_type:
+            # Mirrors TransactionForm.clean()'s cross-field check.
+            raise serializers.ValidationError({
+                "category": f"'{category.name}' is a {category.get_category_type_display().lower()} "
+                            f"category, not a match for a '{transaction_type}' transaction.",
+            })
+        return attrs
+
+
+class BudgetSerializer(serializers.ModelSerializer):
+    """ДЗ 46 — BudgetViewSet. `user` excluded from fields for the same
+    reason as TransactionSerializer above."""
+
+    class Meta:
+        model = Budget
+        fields = ["id", "category", "period_type", "month", "year", "limit"]
+        read_only_fields = ["id"]
+
+    def validate_limit(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Limit must be greater than zero")
+        return value
+
+    def validate(self, attrs):
+        period_type = attrs.get("period_type", getattr(self.instance, "period_type", None))
+        month = attrs.get("month", getattr(self.instance, "month", None))
+        year = attrs.get("year", getattr(self.instance, "year", None))
+
+        if period_type == "monthly":
+            if not month:
+                raise serializers.ValidationError({"month": "Required for a monthly budget."})
+            if not year:
+                raise serializers.ValidationError({"year": "Required for a monthly budget."})
+        elif period_type == "yearly":
+            if not year:
+                raise serializers.ValidationError({"year": "Required for a yearly budget."})
+            attrs["month"] = None
+        elif period_type == "permanent":
+            attrs["month"] = None
+            attrs["year"] = None
+
+        # Mirrors BudgetForm's own documented gotcha: `user` isn't a
+        # serializer field (set in perform_create()), so DRF's
+        # auto-generated UniqueTogetherValidator for Budget's
+        # unique_together = ["user", "category", "period_type", "month",
+        # "year"] never fires — checked by hand instead, else a
+        # duplicate hits the DB constraint directly as an unhandled
+        # IntegrityError (500) instead of a clean 400.
+        category = attrs.get("category", getattr(self.instance, "category", None))
+        duplicates = Budget.objects.filter(
+            user=self.context["request"].user, category=category,
+            period_type=period_type, month=attrs.get("month"), year=attrs.get("year"),
+        )
+        if self.instance:
+            duplicates = duplicates.exclude(pk=self.instance.pk)
+        if duplicates.exists():
+            raise serializers.ValidationError("A budget for this category and period already exists.")
+
+        return attrs
 
 
 class StatisticsSerializer(serializers.Serializer):

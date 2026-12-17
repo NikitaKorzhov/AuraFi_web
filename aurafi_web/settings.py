@@ -81,6 +81,13 @@ SPECTACULAR_SETTINGS = {
     # without this they'd otherwise also appear as (undocumented) paths
     # inside their own generated schema.
     "SERVE_INCLUDE_SCHEMA": False,
+    # Transaction.TYPE_CHOICES backs transaction_type on both
+    # TransactionSerializer (ДЗ 46) and the nested LinkedTransactionSerializer
+    # (ДЗ 45) — same field, same choices, but drf-spectacular warns about
+    # a naming ambiguity until pinned to one explicit component name.
+    "ENUM_NAME_OVERRIDES": {
+        "TransactionTypeEnum": "transactions.models.Transaction.TYPE_CHOICES",
+    },
 }
 
 # Contract with the phone app's push-forwarding service: how often it's
