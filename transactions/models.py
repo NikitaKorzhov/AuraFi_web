@@ -1,3 +1,5 @@
+from datetime import date
+
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -129,41 +131,86 @@ class Transaction(models.Model):
 
 
 class Budget(models.Model):
-    """A monthly spending limit on one category, per user — mirrors AuraFi's
+    """A spending limit on one category, per user — mirrors AuraFi's
     console-app `budgets` table (which has no concept of an income budget;
     the same restriction isn't enforced here at the model level, same as the
     homework spec, since the admin/UI layer is responsible for only ever
-    offering expense categories when creating a budget)."""
+    offering expense categories when creating a budget).
+
+    Three periods are supported:
+    - "monthly": applies to one `month` + `year`.
+    - "yearly": applies to a whole `year` (`month` is unused/null).
+    - "permanent": a standing default for this category, re-evaluated
+      against the *current* month every time (it resets each month, same
+      as a monthly budget would) — but only when no monthly budget for the
+      current month, or yearly budget for the current year, already
+      covers this category. If one does, the permanent budget steps aside
+      (`get_spent()` returns 0) rather than double-tracking the same
+      spending under two limits at once.
+    """
+
+    PERIOD_CHOICES = [
+        ("monthly", "Monthly"),
+        ("yearly", "Yearly"),
+        ("permanent", "Permanent"),
+    ]
 
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="budgets")
     category = models.ForeignKey(Category, on_delete=models.CASCADE)
-    month = models.IntegerField()
-    year = models.IntegerField()
+    period_type = models.CharField(max_length=10, choices=PERIOD_CHOICES, default="monthly")
+    month = models.IntegerField(null=True, blank=True)
+    year = models.IntegerField(null=True, blank=True)
     limit = models.DecimalField(
         max_digits=10,
         decimal_places=2,
-        help_text="Maximum monthly spending limit",
+        help_text="Maximum spending limit for the period",
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         verbose_name = "Budget"
         verbose_name_plural = "Budgets"
-        unique_together = ["user", "category", "month", "year"]
+        unique_together = ["user", "category", "period_type", "month", "year"]
         ordering = ["-year", "-month"]
 
     def __str__(self):
-        return f"{self.user.username} - {self.category} ({self.month}/{self.year}): {self.limit} ₴"
+        if self.period_type == "monthly":
+            period = f"{self.month}/{self.year}"
+        elif self.period_type == "yearly":
+            period = str(self.year)
+        else:
+            period = "permanent"
+        return f"{self.user.username} - {self.category} ({period}): {self.limit} ₴"
+
+    def is_deferred(self):
+        """True for a "permanent" budget when a monthly budget for the
+        current month, or a yearly budget for the current year, already
+        covers this category — in which case this budget steps aside."""
+        if self.period_type != "permanent":
+            return False
+        today = date.today()
+        return Budget.objects.filter(user=self.user, category=self.category).filter(
+            models.Q(period_type="monthly", month=today.month, year=today.year)
+            | models.Q(period_type="yearly", year=today.year)
+        ).exists()
 
     def get_spent(self):
-        """How much has already been spent this month in this category."""
-        spent = Transaction.objects.filter(
+        """How much has already been spent in this category over the budget's period."""
+        qs = Transaction.objects.filter(
             user=self.user,
             category=self.category,
             transaction_type="expense",
-            date__month=self.month,
-            date__year=self.year,
-        ).aggregate(total=models.Sum("amount"))["total"] or 0
+        )
+        if self.period_type == "monthly":
+            qs = qs.filter(date__month=self.month, date__year=self.year)
+        elif self.period_type == "yearly":
+            qs = qs.filter(date__year=self.year)
+        else:
+            if self.is_deferred():
+                return 0
+            today = date.today()
+            qs = qs.filter(date__month=today.month, date__year=today.year)
+        spent = qs.aggregate(total=models.Sum("amount"))["total"] or 0
         return spent
 
     def get_remaining(self):

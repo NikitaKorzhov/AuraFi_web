@@ -1,3 +1,559 @@
-from django.test import TestCase
+from datetime import date
+from decimal import Decimal
 
-# Create your tests here.
+from django.contrib.auth.models import User
+from django.test import Client, TestCase
+from django.urls import reverse
+
+from .forms import BudgetForm
+from .models import Budget, Category, Transaction
+
+TODAY = date.today()
+LAST_YEAR = date(TODAY.year - 1, TODAY.month, 1)
+
+
+class BudgetModelTests(TestCase):
+    """Budget.get_spent() / is_deferred() — the period-type logic
+    (monthly/yearly/permanent) found 2 real bugs during manual testing,
+    so it's worth pinning down with real tests rather than relying on
+    one-off manual checks."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+        self.food = Category.objects.create(name="Food", category_type="expense")
+
+    def _spend(self, user, amount, on_date, category=None):
+        return Transaction.objects.create(
+            user=user,
+            category=category or self.food,
+            transaction_type="expense",
+            amount=amount,
+            date=on_date,
+        )
+
+    def test_monthly_budget_scopes_to_its_own_month_and_year(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly",
+            month=TODAY.month, year=TODAY.year, limit=1000,
+        )
+        self._spend(self.user, 100, TODAY)
+        self._spend(self.user, 9999, LAST_YEAR)  # a different month/year — must not count
+
+        self.assertEqual(budget.get_spent(), Decimal("100"))
+
+    def test_yearly_budget_scopes_to_the_whole_year(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="yearly",
+            year=TODAY.year, limit=5000,
+        )
+        self._spend(self.user, 100, TODAY)
+        self._spend(self.user, 200, date(TODAY.year, 1, 1))
+        self._spend(self.user, 9999, LAST_YEAR)  # outside this year
+
+        self.assertEqual(budget.get_spent(), Decimal("300"))
+
+    def test_permanent_budget_scopes_to_current_month_when_not_deferred(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        self._spend(self.user, 150, TODAY)
+        self._spend(self.user, 9999, LAST_YEAR)  # a past period — must not count
+
+        self.assertFalse(budget.is_deferred())
+        self.assertEqual(budget.get_spent(), Decimal("150"))
+
+    def test_permanent_budget_defers_to_a_monthly_budget_for_the_current_month(self):
+        permanent = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly",
+            month=TODAY.month, year=TODAY.year, limit=500,
+        )
+        self._spend(self.user, 150, TODAY)
+
+        self.assertTrue(permanent.is_deferred())
+        self.assertEqual(permanent.get_spent(), 0)
+
+    def test_permanent_budget_defers_to_a_yearly_budget_for_the_current_year(self):
+        permanent = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="yearly",
+            year=TODAY.year, limit=5000,
+        )
+
+        self.assertTrue(permanent.is_deferred())
+        self.assertEqual(permanent.get_spent(), 0)
+
+    def test_permanent_budget_not_deferred_by_a_monthly_budget_for_a_different_month(self):
+        permanent = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        other_month = TODAY.month - 1 or 12
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly",
+            month=other_month, year=TODAY.year, limit=500,
+        )
+
+        self.assertFalse(permanent.is_deferred())
+
+    def test_permanent_budget_is_scoped_per_user(self):
+        """Another user's monthly budget on the same category must not
+        defer my permanent budget."""
+        permanent = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        Budget.objects.create(
+            user=self.other_user, category=self.food, period_type="monthly",
+            month=TODAY.month, year=TODAY.year, limit=500,
+        )
+
+        self.assertFalse(permanent.is_deferred())
+
+    def test_permanent_not_deferred_by_a_monthly_budget_for_the_right_month_wrong_year(self):
+        """A monthly budget for e.g. July *2020* must not defer a
+        permanent budget just because the month number happens to match
+        this July — the year has to match too."""
+        permanent = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly",
+            month=TODAY.month, year=TODAY.year - 1, limit=500,
+        )
+
+        self.assertFalse(permanent.is_deferred())
+
+    def test_permanent_not_deferred_by_a_yearly_budget_for_a_different_year(self):
+        permanent = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="yearly",
+            year=TODAY.year - 1, limit=5000,
+        )
+
+        self.assertFalse(permanent.is_deferred())
+
+    def test_is_deferred_is_always_false_for_non_permanent_budgets(self):
+        monthly = Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly",
+            month=TODAY.month, year=TODAY.year, limit=1000,
+        )
+        yearly = Budget.objects.create(
+            user=self.user, category=self.food, period_type="yearly", year=TODAY.year, limit=1000,
+        )
+        self.assertFalse(monthly.is_deferred())
+        self.assertFalse(yearly.is_deferred())
+
+    def test_get_spent_ignores_income_transactions(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        Transaction.objects.create(
+            user=self.user, category=self.food, transaction_type="income", amount=5000, date=TODAY,
+        )
+        self.assertEqual(budget.get_spent(), 0)
+
+    def test_get_spent_ignores_a_different_category(self):
+        other_category = Category.objects.create(name="Gadgets", category_type="expense")
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        self._spend(self.user, 300, TODAY, category=other_category)
+
+        self.assertEqual(budget.get_spent(), 0)
+
+    def test_get_spent_is_zero_with_no_transactions(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        self.assertEqual(budget.get_spent(), 0)
+
+    def test_is_exceeded_and_remaining_at_exact_limit(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=Decimal("200"),
+        )
+        self._spend(self.user, 200, TODAY)
+
+        self.assertEqual(budget.get_spent(), Decimal("200"))
+        self.assertEqual(budget.get_remaining(), Decimal("0"))
+        self.assertFalse(budget.is_exceeded())  # spending *equal to* the limit isn't "over"
+
+    def test_is_exceeded_one_unit_over_the_limit(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=Decimal("200"),
+        )
+        self._spend(self.user, Decimal("200.01"), TODAY)
+
+        self.assertTrue(budget.is_exceeded())
+        self.assertEqual(budget.get_remaining(), Decimal("-0.01"))
+
+    def test_deferred_permanent_budget_is_not_exceeded_even_with_overspending_elsewhere(self):
+        """A deferred permanent budget reports 0 spent, so it must never
+        show as exceeded no matter how much was actually spent."""
+        permanent = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=Decimal("10"),
+        )
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly",
+            month=TODAY.month, year=TODAY.year, limit=Decimal("10000"),
+        )
+        self._spend(self.user, 9999, TODAY)
+
+        self.assertTrue(permanent.is_deferred())
+        self.assertFalse(permanent.is_exceeded())
+        self.assertEqual(permanent.get_remaining(), permanent.limit)
+
+    def test_str_representation_per_period_type(self):
+        monthly = Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly",
+            month=6, year=2026, limit=1000,
+        )
+        yearly = Budget.objects.create(
+            user=self.user, category=self.food, period_type="yearly", year=2026, limit=1000,
+        )
+        permanent = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        self.assertIn("6/2026", str(monthly))
+        self.assertIn("2026", str(yearly))
+        self.assertNotIn("/", str(yearly))  # no month in a yearly budget's label
+        self.assertIn("permanent", str(permanent))
+
+    def test_deleting_a_category_cascades_to_its_budgets(self):
+        """Budget.category uses on_delete=CASCADE — deleting a shared
+        category (anyone can do this, see category_delete) silently wipes
+        out every budget built on it, including other users'."""
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        self.food.delete()
+        self.assertFalse(Budget.objects.filter(id=budget.id).exists())
+
+
+class BudgetFormTests(TestCase):
+    """BudgetForm — category is excluded from `user`, so Django's own
+    validate_unique() silently skips the `unique_together` check entirely;
+    without the manual check in clean(), a duplicate budget raises an
+    unhandled IntegrityError (500) instead of a normal form error."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.food = Category.objects.create(name="Food", category_type="expense")
+        self.income_category = Category.objects.create(name="Paycheck", category_type="income")
+
+    def _form(self, user, **data):
+        payload = {"category": self.food.id, "limit": "500"}
+        payload.update(data)
+        return BudgetForm(payload, instance=Budget(user=user))
+
+    def test_duplicate_monthly_budget_is_rejected_as_a_form_error_not_a_crash(self):
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly",
+            month=6, year=2026, limit=1000,
+        )
+        form = self._form(self.user, period_type="monthly", month="6", year="2026")
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("already exists", str(form.errors))
+
+    def test_duplicate_yearly_budget_is_rejected(self):
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="yearly", year=2026, limit=1000,
+        )
+        form = self._form(self.user, period_type="yearly", year="2026")
+
+        self.assertFalse(form.is_valid())
+
+    def test_duplicate_permanent_budget_is_rejected(self):
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        form = self._form(self.user, period_type="permanent")
+
+        self.assertFalse(form.is_valid())
+
+    def test_different_period_types_on_the_same_category_do_not_conflict(self):
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly", month=6, year=2026, limit=1000,
+        )
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="yearly", year=2026, limit=5000,
+        )
+
+        form = self._form(self.user, period_type="permanent")
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_two_different_users_can_have_the_same_period_and_category(self):
+        other_user = User.objects.create_user("bob", password="pass12345")
+        Budget.objects.create(
+            user=other_user, category=self.food, period_type="monthly", month=6, year=2026, limit=1000,
+        )
+
+        form = self._form(self.user, period_type="monthly", month="6", year="2026")
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_editing_a_budget_without_changing_its_key_fields_is_not_a_false_duplicate(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly", month=6, year=2026, limit=1000,
+        )
+        form = BudgetForm(
+            {"category": self.food.id, "period_type": "monthly", "month": "6", "year": "2026", "limit": "1500"},
+            instance=budget,
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_monthly_requires_month_and_year(self):
+        form = self._form(self.user, period_type="monthly")
+        self.assertFalse(form.is_valid())
+        self.assertIn("month", form.errors)
+        self.assertIn("year", form.errors)
+
+    def test_yearly_requires_year_but_not_month(self):
+        form = self._form(self.user, period_type="yearly")
+        self.assertFalse(form.is_valid())
+        self.assertIn("year", form.errors)
+        self.assertNotIn("month", form.errors)
+
+    def test_yearly_submission_clears_a_stray_month_value(self):
+        form = self._form(self.user, period_type="yearly", year="2026", month="6")
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertIsNone(form.cleaned_data["month"])
+
+    def test_permanent_submission_clears_stray_month_and_year(self):
+        form = self._form(self.user, period_type="permanent", month="6", year="2026")
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertIsNone(form.cleaned_data["month"])
+        self.assertIsNone(form.cleaned_data["year"])
+
+    def test_limit_must_be_positive(self):
+        form = self._form(self.user, period_type="permanent", limit="0")
+        self.assertFalse(form.is_valid())
+        self.assertIn("limit", form.errors)
+
+    def test_category_field_only_offers_expense_categories(self):
+        form = BudgetForm(instance=Budget(user=self.user))
+        self.assertIn(self.food, form.fields["category"].queryset)
+        self.assertNotIn(self.income_category, form.fields["category"].queryset)
+
+    def test_year_out_of_range_is_rejected(self):
+        form = self._form(self.user, period_type="yearly", year="1")
+        self.assertFalse(form.is_valid())
+        self.assertIn("year", form.errors)
+
+    def test_year_far_in_the_future_is_rejected(self):
+        form = self._form(self.user, period_type="yearly", year="99999")
+        self.assertFalse(form.is_valid())
+        self.assertIn("year", form.errors)
+
+    def test_month_out_of_range_is_rejected(self):
+        """The <select> widget only ever renders 1-12, but the underlying
+        form field is a plain IntegerField — nothing but clean_month()
+        stops a crafted POST with month=13 (or 0) from getting through."""
+        form = self._form(self.user, period_type="monthly", month="13", year="2026")
+        self.assertFalse(form.is_valid())
+        self.assertIn("month", form.errors)
+
+        form = self._form(self.user, period_type="monthly", month="0", year="2026")
+        self.assertFalse(form.is_valid())
+        self.assertIn("month", form.errors)
+
+    def test_submitting_an_income_category_id_is_rejected(self):
+        """The <select> only ever offers expense categories, but nothing
+        stops a crafted request from posting an income category's id
+        directly — the restricted queryset must reject it too."""
+        form = BudgetForm(
+            {"category": self.income_category.id, "period_type": "permanent", "limit": "500"},
+            instance=Budget(user=self.user),
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn("category", form.errors)
+
+    def test_invalid_period_type_is_rejected(self):
+        form = self._form(self.user, period_type="weekly", year="2026")
+        self.assertFalse(form.is_valid())
+        self.assertIn("period_type", form.errors)
+
+    def test_changing_period_type_on_edit_into_a_collision_is_rejected(self):
+        """Editing an existing monthly budget into "yearly" must still
+        catch a collision with an already-existing yearly budget for the
+        same category/year — not just collisions within the same type."""
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="yearly", year=2026, limit=1000,
+        )
+        monthly = Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly", month=6, year=2026, limit=500,
+        )
+
+        form = BudgetForm(
+            {"category": self.food.id, "period_type": "yearly", "year": "2026", "limit": "750"},
+            instance=monthly,
+        )
+        self.assertFalse(form.is_valid())
+
+    def test_changing_period_type_on_edit_without_collision_succeeds(self):
+        monthly = Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly", month=6, year=2026, limit=500,
+        )
+
+        form = BudgetForm(
+            {"category": self.food.id, "period_type": "permanent", "limit": "750"},
+            instance=monthly,
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        saved = form.save()
+        self.assertEqual(saved.period_type, "permanent")
+        self.assertIsNone(saved.month)
+        self.assertIsNone(saved.year)
+
+
+class BudgetViewTests(TestCase):
+    """End-to-end regression coverage for the bug this feature actually
+    hit: creating a duplicate budget through the view must show a normal
+    error, not a 500."""
+
+    def setUp(self):
+        self.client = Client()
+        self.user = User.objects.create_user("alice", password="pass12345")
+        self.other_user = User.objects.create_user("bob", password="pass12345")
+        self.food = Category.objects.create(name="Food", category_type="expense")
+        self.client.login(username="alice", password="pass12345")
+
+    def test_create_budget_requires_login(self):
+        anon_client = Client()
+        response = anon_client.get(reverse("transactions:budget_create"))
+        self.assertEqual(response.status_code, 302)
+
+    def test_create_permanent_budget(self):
+        response = self.client.post(reverse("transactions:budget_create"), {
+            "category": self.food.id, "period_type": "permanent", "limit": "1000",
+        })
+        self.assertRedirects(response, reverse("transactions:budgets_list"))
+        self.assertEqual(Budget.objects.filter(user=self.user).count(), 1)
+
+    def test_duplicate_budget_submission_does_not_crash(self):
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="yearly", year=2026, limit=1000,
+        )
+        response = self.client.post(reverse("transactions:budget_create"), {
+            "category": self.food.id, "period_type": "yearly", "year": "2026", "limit": "2000",
+        })
+        self.assertEqual(response.status_code, 200)  # redisplays the form, no 500
+        self.assertEqual(Budget.objects.filter(user=self.user).count(), 1)
+
+    def test_editing_another_users_budget_is_forbidden(self):
+        budget = Budget.objects.create(
+            user=self.other_user, category=self.food, period_type="permanent", limit=1000,
+        )
+        response = self.client.get(reverse("transactions:budget_update", args=[budget.id]))
+        self.assertEqual(response.status_code, 403)
+
+    def test_deleting_another_users_budget_is_forbidden(self):
+        budget = Budget.objects.create(
+            user=self.other_user, category=self.food, period_type="permanent", limit=1000,
+        )
+        response = self.client.post(reverse("transactions:budget_delete", args=[budget.id]))
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Budget.objects.filter(id=budget.id).exists())
+
+    def test_deleting_own_budget_works(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        response = self.client.post(reverse("transactions:budget_delete", args=[budget.id]))
+        self.assertRedirects(response, reverse("transactions:budgets_list"))
+        self.assertFalse(Budget.objects.filter(id=budget.id).exists())
+
+    def test_editing_a_nonexistent_budget_returns_404(self):
+        response = self.client.get(reverse("transactions:budget_update", args=[999999]))
+        self.assertEqual(response.status_code, 404)
+
+    def test_deleting_a_nonexistent_budget_returns_404(self):
+        response = self.client.post(reverse("transactions:budget_delete", args=[999999]))
+        self.assertEqual(response.status_code, 404)
+
+    def test_get_on_delete_page_shows_confirmation_without_deleting(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        response = self.client.get(reverse("transactions:budget_delete", args=[budget.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(Budget.objects.filter(id=budget.id).exists())
+
+    def test_budgets_list_only_shows_the_current_users_budgets(self):
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=1000,
+        )
+        Budget.objects.create(
+            user=self.other_user, category=self.food, period_type="permanent", limit=2000,
+        )
+
+        response = self.client.get(reverse("transactions:budgets_list"))
+        self.assertEqual(len(response.context["budgets"]), 1)
+        self.assertEqual(response.context["budgets"][0]["limit"], 1000)
+
+    def test_create_budget_get_shows_an_empty_form(self):
+        response = self.client.get(reverse("transactions:budget_create"))
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.context["form"].instance.pk)
+
+    def test_edit_budget_get_shows_a_prefilled_form(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="yearly", year=2026, limit=1234,
+        )
+        response = self.client.get(reverse("transactions:budget_update", args=[budget.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["form"].instance.pk, budget.pk)
+        self.assertEqual(response.context["form"].initial["limit"], 1234)
+
+    def test_percentage_caps_at_100_when_spending_exceeds_the_limit(self):
+        budget = Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=100,
+        )
+        Transaction.objects.create(
+            user=self.user, category=self.food, transaction_type="expense", amount=350, date=TODAY,
+        )
+
+        response = self.client.get(reverse("transactions:budgets_list"))
+        stats = response.context["budgets"][0]
+        self.assertEqual(stats["spent"], 350)
+        self.assertEqual(stats["percentage"], 100)  # not 350
+        self.assertTrue(stats["over_limit"])
+
+    def test_period_label_formatting_for_each_type(self):
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly",
+            month=TODAY.month, year=TODAY.year, limit=100,
+        )
+        other_category = Category.objects.create(name="Gadgets2", category_type="expense")
+        Budget.objects.create(
+            user=self.user, category=other_category, period_type="yearly", year=2026, limit=100,
+        )
+        third_category = Category.objects.create(name="Gadgets3", category_type="expense")
+        Budget.objects.create(
+            user=self.user, category=third_category, period_type="permanent", limit=100,
+        )
+
+        response = self.client.get(reverse("transactions:budgets_list"))
+        labels_by_type = {b["period_type"]: b["period_label"] for b in response.context["budgets"]}
+        self.assertEqual(labels_by_type["monthly"], f"{TODAY.month}/{TODAY.year}")
+        self.assertEqual(labels_by_type["yearly"], "2026")
+        self.assertEqual(labels_by_type["permanent"], "Permanent")
+
+    def test_deferred_flag_reaches_the_budgets_list_context(self):
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="permanent", limit=100,
+        )
+        Budget.objects.create(
+            user=self.user, category=self.food, period_type="monthly",
+            month=TODAY.month, year=TODAY.year, limit=500,
+        )
+
+        response = self.client.get(reverse("transactions:budgets_list"))
+        by_type = {b["period_type"]: b for b in response.context["budgets"]}
+        self.assertTrue(by_type["permanent"]["deferred"])
+        self.assertFalse(by_type["monthly"]["deferred"])

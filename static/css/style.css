@@ -402,6 +402,7 @@ form.convert-form button:hover { background: var(--accent-hover); }
 }
 .badge-income { background: var(--income-soft); color: var(--income); }
 .badge-expense { background: var(--expense-soft); color: var(--expense); }
+.badge-period { background: var(--accent-soft); color: var(--accent); vertical-align: middle; }
 
 /* --- Dashboard summary cards --- */
 .summary-grid {
