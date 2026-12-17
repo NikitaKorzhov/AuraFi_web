@@ -173,6 +173,26 @@ comprehensions) is a CRUD change that belongs to lesson 41, not lesson 40's
 new models are reachable right now; create a superuser
 (`python manage.py createsuperuser`) to use it.
 
+## Authentication — three mechanisms, each for a different client
+
+This project ended up with three separate ways to authenticate, added
+across different homeworks for different reasons. This isn't
+accidental duplication — each exists for a distinct audience — but
+it's worth being explicit about which to use where:
+
+| Mechanism | Where | Who it's for |
+|---|---|---|
+| Django sessions (cookie) | `/app/...`, `/admin/` | A human in a browser — the standard, correct choice for a server-rendered site (and what Homework 48's CSRF/session-cookie security settings assume). |
+| DRF Token (`POST /api/auth/login/`) | `/api/...` | Legacy — the Android app (Homework 45) already depends on it in production. Kept so that client keeps working unchanged. |
+| JWT (`POST /api/token/`) | `/api/...` | Homework 47's explicit Base requirement for this project track ("Expense & Budget Tracker" → *"Встановити JWT (рекомендовано для фінансових даних)"*). Recommended for any new API integration. |
+
+Every `/api/` endpoint accepts **either** Token or JWT — they're not
+mutually exclusive on the same resource (`TOKEN_OR_JWT_AUTH` in
+`transactions/api_views.py` tries Token first, then JWT). The two
+login endpoints exist side by side rather than one replacing the
+other specifically to avoid breaking the Android app while still
+meeting Homework 47's requirement.
+
 ## Homework 45 — REST API (Django REST Framework)
 
 Branch `real-time-transactions` adds a token-authenticated REST API
@@ -383,6 +403,15 @@ independent way to authenticate against the same API — the existing
 Android app's `Authorization: Token <token>` contract keeps working
 exactly as before. Every API view now accepts either header; DRF
 tries `TokenAuthentication` first, then `JWTAuthentication`.
+
+**Why JWT at all, given Token already worked:** Homework 47's Project
+2 track ("Expense & Budget Tracker" — this project) explicitly lists
+JWT as Base requirement #1, not an optional alternative: *"Встановити
+JWT (рекомендовано для фінансових даних)"*. The homework's own
+example sets `DEFAULT_AUTHENTICATION_CLASSES` to JWT alone, which
+would mean dropping Token — but that would break the real Android
+app in production for zero benefit. Keeping both (see "Authentication"
+section above) satisfies the requirement without that cost.
 
 ```bash
 # Obtain a token pair

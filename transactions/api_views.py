@@ -58,7 +58,10 @@ class _TokenResponseSerializer(drf_serializers.Serializer):
         # sets serializer_class = AuthTokenSerializer (username/password),
         # which drf-spectacular introspects on its own.
         responses=_TokenResponseSerializer,
-        description="Obtain an auth token for the phone app. Rate-limited to 5/min per IP.",
+        description="Obtain an auth token for the phone app. Rate-limited to 5/min per IP. "
+                     "Legacy — kept because the Android app already depends on it in "
+                     "production (Homework 45); new integrations should prefer "
+                     "POST /api/token/ (JWT, Homework 47) instead.",
     )
 )
 class ThrottledObtainAuthToken(ObtainAuthToken):
