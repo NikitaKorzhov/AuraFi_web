@@ -15,6 +15,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from .models import BankPush, Budget, Category, DevicePing, DevicePingLog, Transaction, TrustedBank
 from .push_parsing import try_convert_to_transaction
@@ -26,6 +27,14 @@ from .serializers import (
     TransactionSerializer,
     TrustedBankSerializer,
 )
+
+# ДЗ 47: JWT accepted everywhere Token auth already is — added to this
+# shared list (TokenAuthentication stays first) rather than relying on
+# DRF's DEFAULT_AUTHENTICATION_CLASSES, because every view below
+# already sets authentication_classes explicitly; DRF only falls back
+# to the global default when a view defines none at all, so changing
+# only settings.py would silently do nothing here.
+TOKEN_OR_JWT_AUTH = [TokenAuthentication, JWTAuthentication]
 
 
 class LoginRateThrottle(AnonRateThrottle):
@@ -69,7 +78,7 @@ class DevicePingAPIView(APIView):
     settings.PUSH_PING_INTERVAL_SECONDS) to prove it's still forwarding
     pushes."""
 
-    authentication_classes = [TokenAuthentication]
+    authentication_classes = TOKEN_OR_JWT_AUTH
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
@@ -120,7 +129,7 @@ def _is_untrusted_source(app_package):
 
 
 class BankPushListCreateAPIView(APIView):
-    authentication_classes = [TokenAuthentication]
+    authentication_classes = TOKEN_OR_JWT_AUTH
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
@@ -196,7 +205,7 @@ class TrustedBankListAPIView(APIView):
     """Read-only for the phone — the list itself is managed in the web UI
     (commit 7), not through this API."""
 
-    authentication_classes = [TokenAuthentication]
+    authentication_classes = TOKEN_OR_JWT_AUTH
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
@@ -216,7 +225,7 @@ class StatisticsAPIView(APIView):
     global) since every model here already is: a shared global count
     would leak how much every other user of this app is spending."""
 
-    authentication_classes = [TokenAuthentication]
+    authentication_classes = TOKEN_OR_JWT_AUTH
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
@@ -254,12 +263,12 @@ class CategoryViewSet(viewsets.ModelViewSet):
 
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
-    authentication_classes = [TokenAuthentication]
+    authentication_classes = TOKEN_OR_JWT_AUTH
     permission_classes = [IsAuthenticated]
 
 
 class TransactionViewSet(viewsets.ModelViewSet):
-    authentication_classes = [TokenAuthentication]
+    authentication_classes = TOKEN_OR_JWT_AUTH
     permission_classes = [IsAuthenticated]
     serializer_class = TransactionSerializer
     # Only here for drf-spectacular's schema introspection (pk field
@@ -316,7 +325,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
 
 
 class BudgetViewSet(viewsets.ModelViewSet):
-    authentication_classes = [TokenAuthentication]
+    authentication_classes = TOKEN_OR_JWT_AUTH
     permission_classes = [IsAuthenticated]
     serializer_class = BudgetSerializer
     queryset = Budget.objects.all()  # schema introspection only, see TransactionViewSet

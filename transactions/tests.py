@@ -795,6 +795,76 @@ class LoginAPITests(TestCase):
         self.assertEqual(response.status_code, 429)
 
 
+class JWTAuthTests(TestCase):
+    """ДЗ 47: JWT, added ALONGSIDE the existing Token auth above — not
+    a replacement. /api/token/ and /api/token/refresh/ are brand new
+    routes (aurafi_web/urls.py); every API view that already accepted
+    "Authorization: Token <token>" now also accepts "Authorization:
+    Bearer <access>" (TOKEN_OR_JWT_AUTH in api_views.py), with
+    TokenAuthentication still tried first."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("alice", password="Str0ngPass!23")
+        self.token_url = reverse("token-obtain-pair")
+        self.refresh_url = reverse("token-refresh")
+        self.pushes_url = reverse("bank-push-list-create")
+
+    def _obtain_jwt(self):
+        response = self.client.post(
+            self.token_url, {"username": "alice", "password": "Str0ngPass!23"},
+        )
+        return response.json()
+
+    def test_obtain_jwt_token(self):
+        response = self.client.post(
+            self.token_url, {"username": "alice", "password": "Str0ngPass!23"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("access", response.json())
+        self.assertIn("refresh", response.json())
+
+    def test_wrong_password_is_rejected(self):
+        response = self.client.post(self.token_url, {"username": "alice", "password": "wrong"})
+        self.assertEqual(response.status_code, 401)
+
+    def test_refresh_token_issues_a_new_access_token(self):
+        tokens = self._obtain_jwt()
+
+        response = self.client.post(self.refresh_url, {"refresh": tokens["refresh"]})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("access", response.json())
+
+    def test_invalid_refresh_token_is_rejected(self):
+        response = self.client.post(self.refresh_url, {"refresh": "not-a-real-token"})
+        self.assertEqual(response.status_code, 401)
+
+    def test_jwt_access_token_works_on_an_existing_token_auth_endpoint(self):
+        """Proves JWT is additive: BankPushListCreateAPIView was built
+        for Token auth (ДЗ 45) and never touched for this change — a
+        JWT access token must work on it exactly like a DRF Token does."""
+        tokens = self._obtain_jwt()
+
+        response = self.client.get(self.pushes_url, HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_old_drf_token_still_works_unchanged(self):
+        """Regression guard: adding JWTAuthentication second in
+        TOKEN_OR_JWT_AUTH must not affect existing DRF Token clients
+        (e.g. the Android app) — TokenAuthentication is tried first
+        and still wins for "Authorization: Token <token>"."""
+        drf_token = Token.objects.create(user=self.user)
+
+        response = self.client.get(self.pushes_url, HTTP_AUTHORIZATION=f"Token {drf_token.key}")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_request_without_any_token_is_still_rejected(self):
+        response = self.client.get(self.pushes_url)
+        self.assertEqual(response.status_code, 401)
+
+
 class DevicePingAPITests(TestCase):
     """POST /api/ping/ (DevicePingAPIView) — the phone's heartbeat that
     the push-intake API (a later commit) checks to decide is_stale."""

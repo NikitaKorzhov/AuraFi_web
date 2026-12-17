@@ -375,6 +375,33 @@ which needed manual `@extend_schema` on every method.
 Automated tests: `CategoryViewSetTests`, `TransactionViewSetTests`,
 `BudgetViewSetTests` in `transactions/tests.py`.
 
+## Homework 47 — JWT authentication (added alongside Token auth)
+
+Branch `api-auth` (off `crud-api-viewsets`) adds JWT as a **second**,
+independent way to authenticate against the same API — the existing
+`/api/auth/login/` (DRF Token, Homework 45) is untouched, and the
+Android app's `Authorization: Token <token>` contract keeps working
+exactly as before. Every API view now accepts either header; DRF
+tries `TokenAuthentication` first, then `JWTAuthentication`.
+
+```bash
+# Obtain a token pair
+curl -s -X POST http://127.0.0.1:8000/api/token/ -d "username=devtester&password=devtester123"
+# -> {"access": "...", "refresh": "..."}
+
+# Use the access token anywhere a DRF Token would work — old or new endpoints alike
+curl -s http://127.0.0.1:8000/api/v2/transactions/ -H "Authorization: Bearer <access>"
+curl -s http://127.0.0.1:8000/api/pushes/ -H "Authorization: Bearer <access>"
+
+# Refresh when the access token expires (default lifetime: 5 minutes)
+curl -s -X POST http://127.0.0.1:8000/api/token/refresh/ -d "refresh=<refresh>"
+```
+
+Automated tests: `JWTAuthTests` in `transactions/tests.py` — covers
+obtaining a token pair, refreshing, rejecting bad credentials/invalid
+refresh tokens, and two explicit regression guards proving the old
+`Authorization: Token ...` flow is unaffected.
+
 ## Setup
 
 ```bash

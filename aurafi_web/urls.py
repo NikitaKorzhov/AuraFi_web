@@ -18,6 +18,7 @@ from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 admin.site.site_header = "AuraFi Administration"
 admin.site.site_title = "AuraFi Admin"
@@ -45,4 +46,15 @@ urlpatterns = [
     # Routes/names follow the lesson's own convention exactly.
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
     path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
+    # ДЗ 47: JWT, ADDED alongside the existing Token auth (/api/auth/login/,
+    # transactions/api_urls.py) — not a replacement. Every view that accepts
+    # a token still lists TokenAuthentication first in its
+    # authentication_classes (api_views.py); this just gives JWT-issued
+    # Bearer tokens a second, independent way in, so the Android app's
+    # existing "Authorization: Token <token>" contract is untouched.
+    # Lives here (not transactions/api_urls.py) because it's project-wide
+    # auth infrastructure, same reasoning as /accounts/login/ above, not a
+    # domain resource.
+    path('api/token/', TokenObtainPairView.as_view(), name='token-obtain-pair'),
+    path('api/token/refresh/', TokenRefreshView.as_view(), name='token-refresh'),
 ]
