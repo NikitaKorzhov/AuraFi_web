@@ -451,6 +451,22 @@ obtaining a token pair, refreshing, rejecting bad credentials/invalid
 refresh tokens, and two explicit regression guards proving the old
 `Authorization: Token ...` flow is unaffected.
 
+### Running tests with pytest
+
+All of this project's tests are `django.test.TestCase` classes run
+via `manage.py test` — `pytest-django` runs that same code directly,
+no rewrite needed:
+
+```bash
+pip install -r requirements.txt   # pulls in pytest + pytest-django
+pytest -v                          # the whole suite
+pytest -v transactions/tests.py::JWTAuthTests   # just one class
+```
+
+`pytest.ini` is the only new file this needs — it points pytest at
+`aurafi_web.settings`, the same settings module `manage.py` already
+uses.
+
 ## Setup
 
 ```bash
