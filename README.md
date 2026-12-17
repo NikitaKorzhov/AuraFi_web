@@ -467,6 +467,22 @@ pytest -v transactions/tests.py::JWTAuthTests   # just one class
 `aurafi_web.settings`, the same settings module `manage.py` already
 uses.
 
+### Postman collection
+
+`postman_collection_transactions.json` (repo root) — 14 requests
+covering Homework 47's Postman checklist: obtaining a JWT pair,
+listing/creating/retrieving/updating/deleting transactions, the
+`categorize`/`monthly-report`/filter-by-type examples, the
+404-on-someone-else's-object check, listing budgets, and refreshing
+the JWT access token. Every request that returns a token or id saves
+it into a collection variable in its own Tests script, so the whole
+collection runs top-to-bottom (Postman's Runner, or `newman run
+postman_collection_transactions.json`) without manually copying
+values between requests — only set the `other_transaction_id`
+collection variable by hand first (to a transaction that belongs to a
+different user) to exercise the 404 check. Import it in Postman via
+**File → Import**.
+
 ## Setup
 
 ```bash
