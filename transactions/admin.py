@@ -1,6 +1,17 @@
 from django.contrib import admin
 
-from .models import Account, Budget, Category, Transaction
+from .models import (
+    Account,
+    AccountBalanceSnapshot,
+    BankPush,
+    Budget,
+    Category,
+    DevicePing,
+    DevicePingLog,
+    MerchantCategoryRule,
+    Transaction,
+    TrustedBank,
+)
 
 
 @admin.register(Category)
@@ -43,3 +54,48 @@ class AccountAdmin(admin.ModelAdmin):
     search_fields = ["user__username", "name"]
     list_filter = ["currency"]
     ordering = ["name"]
+
+
+@admin.register(BankPush)
+class BankPushAdmin(admin.ModelAdmin):
+    list_display = [
+        "received_at", "user", "app_package", "title",
+        "is_stale", "is_untrusted_source", "transaction", "parse_note",
+    ]
+    list_filter = ["is_stale", "is_untrusted_source", "app_package", "transaction"]
+    search_fields = ["user__username", "title", "body", "app_package"]
+    ordering = ["-received_at"]
+
+
+@admin.register(AccountBalanceSnapshot)
+class AccountBalanceSnapshotAdmin(admin.ModelAdmin):
+    list_display = ["user", "app_package", "account_hint", "balance", "updated_at"]
+    search_fields = ["user__username", "app_package", "account_hint"]
+    list_filter = ["app_package"]
+
+
+@admin.register(DevicePing)
+class DevicePingAdmin(admin.ModelAdmin):
+    list_display = ["user", "last_ping_at"]
+    search_fields = ["user__username"]
+
+
+@admin.register(DevicePingLog)
+class DevicePingLogAdmin(admin.ModelAdmin):
+    list_display = ["user", "received_at"]
+    search_fields = ["user__username"]
+    ordering = ["-received_at"]
+
+
+@admin.register(TrustedBank)
+class TrustedBankAdmin(admin.ModelAdmin):
+    list_display = ["name", "app_package"]
+    search_fields = ["name", "app_package"]
+    ordering = ["name"]
+
+
+@admin.register(MerchantCategoryRule)
+class MerchantCategoryRuleAdmin(admin.ModelAdmin):
+    list_display = ["merchant_pattern", "category"]
+    search_fields = ["merchant_pattern"]
+    ordering = ["merchant_pattern"]

@@ -1,15 +1,16 @@
 import csv
-from datetime import date
+from datetime import date, timedelta
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db.models import Sum
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
-from .forms import BudgetForm, CategoryForm, TransactionForm
-from .models import Budget, Category, Transaction
+from .forms import BudgetForm, CategoryForm, TransactionForm, TrustedBankForm
+from .models import BankPush, Budget, Category, DevicePingLog, Transaction, TrustedBank
 
 PROJECT_NAME = "AuraFi"
 
@@ -35,6 +36,65 @@ def home(request):
         "project_name": PROJECT_NAME,
     }
     return render(request, "transactions/home.html", context)
+
+
+@login_required
+def bank_pushes_list(request):
+    pushes = BankPush.objects.filter(user=request.user).select_related("transaction")[:200]
+    context = {
+        "title": "Bank pushes",
+        "project_name": PROJECT_NAME,
+        "pushes": pushes,
+    }
+    return render(request, "transactions/bank_pushes_list.html", context)
+
+
+@login_required
+def bank_pushes_data(request):
+    pushes = BankPush.objects.filter(user=request.user).select_related("transaction")[:200]
+    data = [
+        {
+            "received_at": p.received_at.strftime("%Y-%m-%d %H:%M:%S"),
+            "app_package": p.app_package,
+            "title": p.title,
+            "body": p.body,
+            "is_stale": p.is_stale,
+            "is_untrusted_source": p.is_untrusted_source,
+            "transaction": {
+                "transaction_type": p.transaction.get_transaction_type_display(),
+                "amount": str(p.transaction.amount),
+            } if p.transaction_id else None,
+        }
+        for p in pushes
+    ]
+    return JsonResponse({"pushes": data})
+
+
+@login_required
+def device_pings_list(request):
+    """Full ping history for the current user — DevicePing (used by the
+    is_stale check on pushes) only ever keeps the latest timestamp, so
+    this reads from DevicePingLog instead to actually show it as a
+    table, with any gap between consecutive pings flagged the same way
+    an is_stale push is."""
+    pings = list(DevicePingLog.objects.filter(user=request.user)[:200])
+    timeout = timedelta(seconds=settings.PUSH_PING_TIMEOUT_SECONDS)
+
+    rows = []
+    for i, ping in enumerate(pings):
+        # pings is newest-first, so the chronologically *previous* ping
+        # (the one to measure the gap against) is the *next* item here.
+        earlier = pings[i + 1] if i + 1 < len(pings) else None
+        gap = (ping.received_at - earlier.received_at) if earlier else None
+        rows.append({"ping": ping, "gap": gap, "is_overdue": gap is not None and gap > timeout})
+
+    context = {
+        "title": "Pings",
+        "project_name": PROJECT_NAME,
+        "rows": rows,
+        "timeout_seconds": settings.PUSH_PING_TIMEOUT_SECONDS,
+    }
+    return render(request, "transactions/device_pings_list.html", context)
 
 
 def _filtered_transactions(request):
@@ -534,3 +594,66 @@ def expenses_chart(request):
         "project_name": PROJECT_NAME,
     }
     return render(request, "transactions/expenses_chart.html", context)
+
+
+@login_required
+def trusted_bank_list(request):
+    context = {
+        "title": "Trusted banks",
+        "banks": TrustedBank.objects.all(),
+        "project_name": PROJECT_NAME,
+    }
+    return render(request, "transactions/trusted_bank_list.html", context)
+
+
+@login_required
+def trusted_bank_create(request):
+    form = TrustedBankForm(request.POST or None)
+
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Trusted bank added.")
+        return redirect("transactions:trusted_bank_list")
+
+    context = {
+        "title": "Add trusted bank",
+        "form": form,
+        "project_name": PROJECT_NAME,
+    }
+    return render(request, "transactions/trusted_bank_form.html", context)
+
+
+@login_required
+def trusted_bank_update(request, bank_id):
+    bank = get_object_or_404(TrustedBank, id=bank_id)
+    form = TrustedBankForm(request.POST or None, instance=bank)
+
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Trusted bank updated.")
+        return redirect("transactions:trusted_bank_list")
+
+    context = {
+        "title": "Edit trusted bank",
+        "form": form,
+        "bank": bank,
+        "project_name": PROJECT_NAME,
+    }
+    return render(request, "transactions/trusted_bank_form.html", context)
+
+
+@login_required
+def trusted_bank_delete(request, bank_id):
+    bank = get_object_or_404(TrustedBank, id=bank_id)
+
+    if request.method == "POST":
+        bank.delete()
+        messages.success(request, "Trusted bank deleted.")
+        return redirect("transactions:trusted_bank_list")
+
+    context = {
+        "title": "Delete trusted bank",
+        "bank": bank,
+        "project_name": PROJECT_NAME,
+    }
+    return render(request, "transactions/trusted_bank_confirm_delete.html", context)

@@ -1,8 +1,9 @@
-from datetime import date
+from datetime import date, datetime, time
 
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils import timezone
 
 
 class Category(models.Model):
@@ -63,11 +64,29 @@ class Transaction(models.Model):
     date = models.DateField()
     description = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    occurred_at = models.DateTimeField(
+        null=True, blank=True, editable=False,
+        help_text="Exact moment this transaction happened, when known (bank "
+                   "push conversion sets this to the push's real received_at "
+                   "timestamp). Falls back to midnight of `date` for manual "
+                   "entries, which have no time-of-day input. Exists so the "
+                   "list can be ordered by date AND time, not just by day — "
+                   "`created_at` alone is insertion order, not event time, "
+                   "and can disagree with it for backfilled/edited rows.",
+    )
 
     class Meta:
         verbose_name = "Transaction"
         verbose_name_plural = "Transactions"
-        ordering = ["-date"]
+        # "-date" alone ties on same-day transactions (common: several
+        # bank pushes in one day), and Postgres gives no guarantee on the
+        # order of tied rows without an explicit tiebreaker. "-occurred_at"
+        # carries both date and time of the real event (see save()), so it
+        # alone is enough for same-day ordering; "-created_at" is only a
+        # last-resort tiebreak for the rare case of two rows with the exact
+        # same occurred_at (e.g. several manual entries on one day with no
+        # time info at all).
+        ordering = ["-occurred_at", "-created_at"]
         indexes = [
             models.Index(fields=["user", "-date"]),
             models.Index(fields=["transaction_type"]),
@@ -84,6 +103,16 @@ class Transaction(models.Model):
 
     def save(self, *args, **kwargs):
         self.clean()
+        # Keep occurred_at in sync with `date`: unset on first save, or
+        # stale after `date` was edited (e.g. via the transaction edit
+        # form) without a matching, more precise occurred_at — in both
+        # cases midnight of `date` is the best available time. A value
+        # that already agrees with `date` (set explicitly to a push's
+        # real received_at by try_convert_to_transaction) is left alone.
+        if self.date is not None:
+            local_date = timezone.localtime(self.occurred_at).date() if self.occurred_at else None
+            if local_date != self.date:
+                self.occurred_at = timezone.make_aware(datetime.combine(self.date, time.min))
         super().save(*args, **kwargs)
 
     @classmethod
@@ -237,3 +266,175 @@ class Account(models.Model):
 
     def __str__(self):
         return f"{self.user.username} - {self.name} ({self.balance} {self.currency})"
+
+
+class DevicePing(models.Model):
+    """Last known heartbeat from the user's phone app. One row per user —
+    only the latest ping matters for the is_stale check (see
+    api_views._is_ping_stale); full history lives in DevicePingLog."""
+
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="device_ping")
+    last_ping_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.user.username} - last ping {self.last_ping_at}"
+
+
+class DevicePingLog(models.Model):
+    """One row per POST /api/ping/ call — unlike DevicePing (which only
+    ever holds the single latest timestamp), this keeps the full
+    history so the "Pings" page can show it as a table, with gaps
+    between consecutive pings visible instead of only inferable from
+    whatever push happened to arrive while the phone was offline."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="ping_logs")
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Device ping log"
+        verbose_name_plural = "Device ping logs"
+        ordering = ["-received_at"]
+
+    def __str__(self):
+        return f"{self.user.username} - ping at {self.received_at}"
+
+
+class BankPush(models.Model):
+    """A raw bank push notification forwarded here from the user's phone.
+    Parsing the amount out of `body` into a `Transaction` is a later step."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="bank_pushes")
+    app_package = models.CharField(
+        max_length=150,
+        blank=True,
+        help_text="Package of the app that posted the notification, e.g. com.privatbank24",
+    )
+    title = models.CharField(max_length=255, blank=True)
+    body = models.TextField()
+    is_stale = models.BooleanField(
+        default=False,
+        help_text="True if the phone's ping was overdue when this push arrived",
+    )
+    is_untrusted_source = models.BooleanField(
+        default=False,
+        help_text="True if app_package wasn't found in TrustedBank when this push arrived",
+    )
+    idempotency_key = models.CharField(
+        max_length=128,
+        help_text="Client-generated id for this notification event, unchanged on retry "
+                   "(e.g. a UUID the phone app generates once per notification and resends "
+                   "unchanged if the request times out) — lets the server detect a retried "
+                   "push after a network failure and avoid storing it twice.",
+    )
+    # Plain ForeignKey, not OneToOneField: a *real* duplicate push (same
+    # content, different idempotency_key — confirmed to happen, see
+    # docs/push_to_transaction_parser_plan.md) must link to the SAME
+    # Transaction as the push it duplicates, not fail to save or spawn
+    # a second transaction for one real event.
+    transaction = models.ForeignKey(
+        Transaction,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="source_pushes",
+        help_text="Set once this push has been successfully parsed into a Transaction "
+                   "(or recognized as a duplicate of an already-converted push).",
+    )
+    parse_note = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Short diagnostic from the parser — why this push "
+                   "wasn't converted, or a note about how it was.",
+    )
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Bank push"
+        verbose_name_plural = "Bank pushes"
+        ordering = ["-received_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "idempotency_key"],
+                name="unique_push_per_user_idempotency_key",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["user", "-received_at"]),
+        ]
+
+    def __str__(self):
+        return f"{self.user.username} - {self.app_package or 'unknown'}: {self.title or self.body[:40]}"
+
+
+class AccountBalanceSnapshot(models.Model):
+    """Last known balance per (user, app_package, account hint) — the
+    only way to tell income from expense for banks (like Monobank)
+    whose push doesn't state the sign explicitly. Updated after every
+    successfully parsed push from that account."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    app_package = models.CharField(max_length=150)
+    account_hint = models.CharField(
+        max_length=50,
+        help_text="Masked card/account number extracted from the push "
+                   "body, e.g. 516874******5500 — falls back to "
+                   "app_package alone if the body has no such pattern.",
+    )
+    balance = models.DecimalField(max_digits=12, decimal_places=2)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Account balance snapshot"
+        verbose_name_plural = "Account balance snapshots"
+        unique_together = ["user", "app_package", "account_hint"]
+
+    def __str__(self):
+        return f"{self.user.username} - {self.app_package} ({self.account_hint}): {self.balance}"
+
+
+class TrustedBank(models.Model):
+    """A bank whose push notifications the phone app should capture and
+    forward. A shared catalog, like Category — not scoped to one user."""
+
+    name = models.CharField(max_length=100)
+    app_package = models.CharField(
+        max_length=150,
+        unique=True,
+        help_text="Android package the notification comes from, e.g. com.privatbank24",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Trusted bank"
+        verbose_name_plural = "Trusted banks"
+        ordering = ["name"]
+
+    def __str__(self):
+        return f"{self.name} ({self.app_package})"
+
+
+class MerchantCategoryRule(models.Model):
+    """Maps a merchant-name pattern (as it appears in a bank push's
+    description — e.g. "Фора") to a Category, so the push parser can
+    auto-categorize common purchases instead of leaving every
+    auto-created Transaction "Uncategorized". Matching is a
+    case-insensitive substring check (see push_parsing.guess_category),
+    so case/register variants of the same spelling need only one row —
+    but a different transliteration or form of the same merchant name
+    (e.g. "сільпо" vs "silpo") needs its own row."""
+
+    merchant_pattern = models.CharField(
+        max_length=100,
+        unique=True,
+        help_text="Case-insensitive substring matched against a push's "
+                   "description, e.g. 'фора', 'fora', 'сільпо'.",
+    )
+    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name="merchant_rules")
+
+    class Meta:
+        verbose_name = "Merchant category rule"
+        verbose_name_plural = "Merchant category rules"
+        ordering = ["merchant_pattern"]
+
+    def __str__(self):
+        return f"{self.merchant_pattern} → {self.category.name}"

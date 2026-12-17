@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+
+{% block subnav %}{% include "transactions/_subnav.html" %}{% endblock %}
+
+{% block content %}
+    <p class="alert alert-warning">
+        Delete the trusted bank "<strong>{{ bank.name }}</strong>" ({{ bank.app_package }})?
+        Pushes from this package will stop being recognized as trusted.
+    </p>
+
+    <div class="form-actions">
+        <form method="post">
+            {% csrf_token %}
+            <button type="submit" class="button danger">Yes, delete</button>
+        </form>
+        <a href="{% url 'transactions:trusted_bank_list' %}" class="button secondary">Cancel</a>
+    </div>
+{% endblock %}

@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+
+{% block subnav %}{% include "transactions/_subnav.html" %}{% endblock %}
+
+{% block content %}
+<div class="table-wrap">
+    <table id="pushes-table">
+        <thead>
+            <tr><th>Received</th><th>App</th><th>Title</th><th>Body</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+            {% for p in pushes %}
+            <tr class="{% if p.is_untrusted_source %}push-untrusted{% elif p.is_stale %}push-stale{% elif p.transaction %}push-converted{% endif %}">
+                <td>{{ p.received_at }}</td>
+                <td>{{ p.app_package|default:"—" }}</td>
+                <td>{{ p.title }}</td>
+                <td>{{ p.body }}</td>
+                <td>
+                    {% if p.is_untrusted_source %}<span class="badge badge-untrusted">Unverified source</span>{% endif %}
+                    {% if p.is_stale %}<span class="badge badge-stale">Stale ping</span>{% endif %}
+                    {% if p.transaction %}
+                        <span class="badge badge-converted">
+                            Transaction created: {{ p.transaction.get_transaction_type_display }} {{ p.transaction.amount }} ₴
+                        </span>
+                    {% endif %}
+                </td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="5">No pushes received yet.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<script>
+(function () {
+    var tbody = document.querySelector("#pushes-table tbody");
+    var url = "{% url 'transactions:bank_pushes_data' %}";
+
+    function cell(text) {
+        var td = document.createElement("td");
+        td.textContent = text || "";
+        return td;
+    }
+
+    function statusCell(p) {
+        var td = document.createElement("td");
+        if (p.is_untrusted_source) {
+            var untrustedBadge = document.createElement("span");
+            untrustedBadge.className = "badge badge-untrusted";
+            untrustedBadge.textContent = "Unverified source";
+            td.appendChild(untrustedBadge);
+        }
+        if (p.is_stale) {
+            var staleBadge = document.createElement("span");
+            staleBadge.className = "badge badge-stale";
+            staleBadge.textContent = "Stale ping";
+            td.appendChild(staleBadge);
+        }
+        if (p.transaction) {
+            var convertedBadge = document.createElement("span");
+            convertedBadge.className = "badge badge-converted";
+            convertedBadge.textContent = "Transaction created: " + p.transaction.transaction_type + " " + p.transaction.amount + " ₴";
+            td.appendChild(convertedBadge);
+        }
+        return td;
+    }
+
+    // Row color priority matches statusCell's badge order: untrusted
+    // (red) > stale (amber) > converted (green) > default.
+    function rowClassName(p) {
+        if (p.is_untrusted_source) return "push-untrusted";
+        if (p.is_stale) return "push-stale";
+        if (p.transaction) return "push-converted";
+        return "";
+    }
+
+    function render(pushes) {
+        tbody.replaceChildren();
+
+        if (!pushes.length) {
+            var emptyRow = document.createElement("tr");
+            var emptyCell = cell("No pushes received yet.");
+            emptyCell.colSpan = 5;
+            emptyRow.appendChild(emptyCell);
+            tbody.appendChild(emptyRow);
+            return;
+        }
+
+        pushes.forEach(function (p) {
+            var row = document.createElement("tr");
+            row.className = rowClassName(p);
+            row.appendChild(cell(p.received_at));
+            row.appendChild(cell(p.app_package || "—"));
+            row.appendChild(cell(p.title));
+            row.appendChild(cell(p.body));
+            row.appendChild(statusCell(p));
+            tbody.appendChild(row);
+        });
+    }
+
+    function refresh() {
+        fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+            render(data.pushes);
+        });
+    }
+
+    setInterval(refresh, 5000);
+})();
+</script>
+{% endblock %}

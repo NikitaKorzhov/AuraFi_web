@@ -173,6 +173,111 @@ comprehensions) is a CRUD change that belongs to lesson 41, not lesson 40's
 new models are reachable right now; create a superuser
 (`python manage.py createsuperuser`) to use it.
 
+## Homework 45 — REST API (Django REST Framework)
+
+Branch `real-time-transactions` adds a token-authenticated REST API
+(Django REST Framework) for a phone app that forwards bank push
+notifications, which the server turns into `Transaction` rows. Full
+spec for the Android client: [`docs/android_app_api.md`](docs/android_app_api.md).
+Commit-by-commit design history (including the bugs found and fixed
+along the way): [`docs/push_to_transaction_parser_plan.md`](docs/push_to_transaction_parser_plan.md).
+
+### Setup (ДЗ 45, Частина 1)
+
+`rest_framework`, `rest_framework.authtoken` and `drf_spectacular` are
+already in `INSTALLED_APPS` (`aurafi_web/settings.py`) and in
+`requirements.txt` — `pip install -r requirements.txt` below is all
+that's needed, no extra steps.
+
+### Endpoints (ДЗ 45, Частина 2)
+
+All under `/api/`, token-authenticated (`Authorization: Token <token>`)
+unless noted:
+
+| Method & path | Auth | Purpose |
+|---|---|---|
+| `POST /api/auth/login/` | — (throttled 5/min/IP) | Exchange username/password for a token |
+| `POST /api/ping/` | token | Phone's liveness heartbeat (every ~5 min) |
+| `GET /api/pushes/` | token | List the current user's bank pushes, newest first |
+| `POST /api/pushes/` | token | Submit a push; idempotent on `(user, idempotency_key)` |
+| `GET /api/banks/` | token | List trusted banks (global catalog, read-only here — edited at `/app/banks/`) |
+| `GET /api/statistics/` | token | Bonus task — see below |
+
+`serializers.py` / `api_views.py` / `api_urls.py` in the `transactions`
+app — `BankPushListCreateAPIView` (`APIView`, `GET`+`POST`) is the main
+one the homework's Part 2 targets.
+
+### Nested serialization (ДЗ 45, Частина 3)
+
+`BankPush.transaction` is a `ForeignKey` to `Transaction` (set once a
+push is successfully parsed into a transaction). `BankPushSerializer`
+nests the related transaction's own fields instead of just its id:
+
+```json
+{
+    "id": 42,
+    "app_package": "com.privatbank24",
+    "...": "...",
+    "transaction": {
+        "id": 41,
+        "transaction_type": "expense",
+        "amount": "150.00",
+        "date": "2026-12-08",
+        "category": "Food",
+        "description": "Картка *1234"
+    }
+}
+```
+
+`transaction` is `null` when the push hasn't (yet, or ever will be)
+converted — see `LinkedTransactionSerializer` in `serializers.py`.
+
+### Swagger / OpenAPI docs (ДЗ 45, Частина 4-5)
+
+- `GET /api/schema/` — raw OpenAPI 3 schema.
+- `GET /api/docs/` — interactive Swagger UI. Click **Authorize**, paste
+  `Token <your token>` (get one from `POST /api/auth/login/`), then try
+  any endpoint above directly from the browser.
+
+```bash
+python manage.py spectacular --validate --fail-on-warn   # exit 0, no warnings
+```
+
+### Bonus — `GET /api/statistics/`
+
+Per-user counts and totals (not global — every model here is already
+scoped to a user, so a global count would leak other users' finances):
+
+```json
+{
+    "transactions": 12, "income_transactions": 5, "expense_transactions": 7,
+    "total_income": "4597.00", "total_expense": "1832.40",
+    "categorized_transactions": 9, "uncategorized_transactions": 3,
+    "bank_pushes": 20, "converted_pushes": 12, "trusted_banks": 2
+}
+```
+
+### Trying it out
+
+```bash
+python manage.py runserver
+```
+
+Then either open http://127.0.0.1:8000/api/docs/ (Swagger UI, see
+above), or curl it directly:
+
+```bash
+TOKEN=$(curl -s -X POST http://127.0.0.1:8000/api/auth/login/ \
+  -d "username=devtester&password=devtester123" | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+
+curl -s http://127.0.0.1:8000/api/pushes/ -H "Authorization: Token $TOKEN"
+curl -s http://127.0.0.1:8000/api/statistics/ -H "Authorization: Token $TOKEN"
+```
+
+Automated tests: `python manage.py test transactions` (relevant classes
+include `BankPushIntakeAPITests`, `BankPushNestedTransactionSerializationTests`,
+`StatisticsAPITests`, `SwaggerDocumentationTests`).
+
 ## Setup
 
 ```bash
