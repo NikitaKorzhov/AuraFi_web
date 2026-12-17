@@ -328,6 +328,7 @@ same module as Homework 45's routes — not a separate `api/urls.py`):
 | `GET/POST /api/v2/transactions/` | list (own only) / create |
 | `GET/PUT/PATCH/DELETE /api/v2/transactions/{id}/` | 404 on someone else's (`get_queryset()`); `403` if ever reached with that filter bypassed (`IsOwner`, Homework 47) |
 | `POST /api/v2/transactions/{id}/categorize/` | custom `@action` — see below |
+| `GET /api/v2/transactions/monthly-report/` | custom `@action` — see below |
 | `GET/POST /api/v2/categories/` | list (global) / create |
 | `GET/PUT/PATCH/DELETE /api/v2/categories/{id}/` | |
 | `GET/POST /api/v2/budgets/` | list (own only) / create |
@@ -377,6 +378,10 @@ curl -s -X POST http://127.0.0.1:8000/api/v2/transactions/1/categorize/ \
 # Budget.get_spent()/get_remaining()/is_exceeded(), exposed over the API
 curl -s http://127.0.0.1:8000/api/v2/budgets/1/status/ -H "Authorization: Token $TOKEN"
 # -> {"spent": 42.5, "remaining": 57.5, "is_exceeded": false}
+
+# Income/expense/balance for one month (Homework 47 Advanced) — year optional, defaults to current
+curl -s "http://127.0.0.1:8000/api/v2/transactions/monthly-report/?month=12&year=2026" -H "Authorization: Token $TOKEN"
+# -> {"income": 1000.0, "expense": 300.0, "balance": 700.0}
 ```
 
 ### Filtering
