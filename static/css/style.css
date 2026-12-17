@@ -126,6 +126,15 @@ nav.main a.active { background: var(--accent-soft); color: var(--accent); }
 nav.main a:hover:not(.active) { background: var(--row-hover); color: var(--fg); }
 
 .navbar-right { display: flex; align-items: center; gap: 0.6rem; }
+.greeting { font-size: 0.85rem; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.nav-link {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--muted);
+    padding: 0.4rem 0.2rem;
+    transition: color 0.15s ease;
+}
+.nav-link:hover, .nav-link.active { color: var(--accent); }
 
 #theme-toggle {
     border: 1px solid var(--border);

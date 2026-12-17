@@ -17,7 +17,7 @@ the Django-models lesson, this project will define its own Expense Tracker
 schema (users/categories/transactions/budgets) — the same domain as AuraFi,
 modeled fresh through Django ORM, with its own database.
 
-## Current state — Homework 37 + Homework 38 (all levels) + Homework 39 + Homework 40 + Homework 41 + Homework 42
+## Current state — Homework 37 + Homework 38 (all levels) + Homework 39 + Homework 40 + Homework 41 + Homework 42 + Homework 43
 
 Homework 37 added the `core` app (two static pages):
 
@@ -198,17 +198,28 @@ python manage.py seed_demo_data    # once — see "Admin accounts" below
 python manage.py runserver
 ```
 
-### Test account (Homework 41 — login required)
+### Test accounts (Homework 41 + Homework 43 — login, register, profile)
 
-Every `/app/...` page now requires being logged in (personal finance data).
-A regular (non-staff) test account already exists in `db.sqlite3`:
+Every `/app/...` page requires being logged in (personal finance data).
+`seed_demo_data` creates two plain accounts with **no admin access** —
+exactly the "two regular users" Homework 43 asks for, confirmed by logging
+into `/admin/` and getting bounced back to the admin login screen:
 
-- **Username:** `devtester`
-- **Password:** `devtester123`
+| Username     | Password         |
+|---------------|------------------|
+| `devtester`   | `devtester123`   |
+| `devtester2`  | `devtester2pass` |
 
-Log in at http://127.0.0.1:8000/accounts/login/ — logging out is the "Log
-out" button in the top-right nav. This account is **not** a superuser and
-can't access `/admin/` — see below for that.
+Log in at http://127.0.0.1:8000/accounts/login/, or create your own account
+at http://127.0.0.1:8000/register/ (redirects to the login page on success).
+Once logged in: a "Hello, `<username>`!" greeting and a **Profile** link
+(`/profile/` — username, email, join date) appear in the top-right nav,
+replaced by **Register**/**Log in** when logged out. "Log out" is the
+button next to the greeting.
+
+Editing or deleting a transaction that isn't yours returns a real
+**403 Forbidden** ("Access denied") — try it by opening another user's
+transaction's edit URL directly.
 
 ### Admin accounts (Homework 42 — users, groups, permissions)
 
