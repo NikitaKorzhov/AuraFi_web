@@ -330,6 +330,33 @@ class TransactionViewSet(viewsets.ModelViewSet):
         transaction_obj.save(update_fields=["category"])
         return Response(TransactionSerializer(transaction_obj).data)
 
+    @action(detail=False, methods=["get"], url_path="monthly-report")
+    def monthly_report(self, request):
+        """ДЗ 47 (Проєкт 2, Advanced): income/expense/balance totals
+        for one month, over the API. GET
+        /api/v2/transactions/monthly-report/?month=12&year=2026
+        (year optional, defaults to the current year). Not new
+        business logic — Transaction.get_monthly_stats() already
+        backs both the web report (/app/reports/<month>/, Homework
+        38/39) and this; a third copy of the same query here would
+        just be a third place to fix the same bug in."""
+        month_param = request.query_params.get("month")
+        if not month_param:
+            return Response({"month": "Required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        year_param = request.query_params.get("year", timezone.now().year)
+        try:
+            month = int(month_param)
+            year = int(year_param)
+        except (TypeError, ValueError):
+            return Response({"month": "Must be a number between 1 and 12."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not 1 <= month <= 12:
+            return Response({"month": "Must be between 1 and 12."}, status=status.HTTP_400_BAD_REQUEST)
+
+        stats = Transaction.get_monthly_stats(request.user, month, year)
+        return Response(stats)
+
 
 class BudgetViewSet(viewsets.ModelViewSet):
     authentication_classes = TOKEN_OR_JWT_AUTH

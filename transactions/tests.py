@@ -2862,6 +2862,71 @@ class TransactionViewSetTests(TestCase):
         )
         self.assertEqual(response.status_code, 404)
 
+    def test_monthly_report_matches_get_monthly_stats_directly(self):
+        """Not new business logic — this action just exposes
+        Transaction.get_monthly_stats() (already used by the web
+        report and by StatisticsAPIView) over the API."""
+        Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("1000.00"), date=TODAY, category=self.salary,
+        )
+        Transaction.objects.create(
+            user=self.user, transaction_type="expense", amount=Decimal("300.00"), date=TODAY, category=self.food,
+        )
+
+        response = self.client.get(
+            reverse("api-transaction-monthly-report"),
+            {"month": TODAY.month, "year": TODAY.year},
+            **self._auth(self.token),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        expected = Transaction.get_monthly_stats(self.user, TODAY.month, TODAY.year)
+        self.assertEqual(Decimal(response.json()["income"]), expected["income"])
+        self.assertEqual(Decimal(response.json()["expense"]), expected["expense"])
+        self.assertEqual(Decimal(response.json()["balance"]), expected["balance"])
+
+    def test_monthly_report_defaults_year_to_the_current_one(self):
+        Transaction.objects.create(
+            user=self.user, transaction_type="income", amount=Decimal("50.00"), date=TODAY,
+        )
+        response = self.client.get(
+            reverse("api-transaction-monthly-report"), {"month": TODAY.month}, **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Decimal(response.json()["income"]), Decimal("50.00"))
+
+    def test_monthly_report_without_a_month_is_rejected(self):
+        response = self.client.get(reverse("api-transaction-monthly-report"), **self._auth(self.token))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("month", response.json())
+
+    def test_monthly_report_rejects_a_month_out_of_range(self):
+        response = self.client.get(
+            reverse("api-transaction-monthly-report"), {"month": 13}, **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_monthly_report_rejects_a_non_numeric_month(self):
+        response = self.client.get(
+            reverse("api-transaction-monthly-report"), {"month": "abc"}, **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_monthly_report_is_scoped_to_the_current_user(self):
+        Transaction.objects.create(
+            user=self.other_user, transaction_type="income", amount=Decimal("99999.00"), date=TODAY,
+        )
+        response = self.client.get(
+            reverse("api-transaction-monthly-report"), {"month": TODAY.month, "year": TODAY.year},
+            **self._auth(self.token),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Decimal(response.json()["income"]), Decimal("0"))
+
+    def test_monthly_report_without_a_token_is_rejected(self):
+        response = self.client.get(reverse("api-transaction-monthly-report"), {"month": TODAY.month})
+        self.assertEqual(response.status_code, 401)
+
 
 class IsOwnerPermissionTests(TestCase):
     """ДЗ47: direct tests for the IsOwner permission class itself —
