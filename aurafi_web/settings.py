@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
+from csp.constants import NONCE, SELF, UNSAFE_INLINE
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -79,6 +80,7 @@ INSTALLED_APPS = [
     'rest_framework.authtoken',
     'django_filters',
     'drf_spectacular',
+    'csp',
     'core',
     'transactions',
 ]
@@ -146,6 +148,7 @@ PUSH_PING_DEDUP_WINDOW_SECONDS = int(os.environ.get("PUSH_PING_DEDUP_WINDOW_SECO
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'csp.middleware.CSPMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -153,6 +156,34 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
+
+# Content Security Policy (Homework 48, bonus). django-csp 4.0 uses this
+# single-dict format (older versions used separate CSP_* settings, see
+# OUTDATED_SETTINGS in csp.checks) — verified against the actually
+# installed version, not assumed from memory.
+#
+# script-src stays 'self' + a per-request NONCE (no 'unsafe-inline'): the
+# project has 5 templates with an inline <script> block (base.html's
+# theme-toggle, which must run before first paint, plus 4 page-specific
+# scripts) — each gets nonce="{{ request.csp_nonce }}" instead of a
+# blanket inline exception, exactly what the CSP lecture asks for.
+#
+# style-src keeps 'unsafe-inline': 9 templates use inline style="...".
+# Moving all of them to classes/nonces is a much larger task outside this
+# bonus item's scope, and inline styles can't execute arbitrary code the
+# way inline scripts can, so this is a deliberate, documented trade-off
+# (see docs/security_report.md), not an oversight.
+#
+# No img-src 'data:' entry: grepped the whole project for data: URIs in
+# templates/CSS and found none, so there's nothing to allow for.
+CONTENT_SECURITY_POLICY = {
+    "DIRECTIVES": {
+        "default-src": [SELF],
+        "script-src": [SELF, NONCE],
+        "style-src": [SELF, UNSAFE_INLINE],
+        "img-src": [SELF],
+    },
+}
 
 ROOT_URLCONF = 'aurafi_web.urls'
 

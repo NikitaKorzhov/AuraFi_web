@@ -36,7 +36,7 @@
     </p>
 
     {{ categories_json|json_script:"categories-data" }}
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
         (function () {
             var typeSelect = document.getElementById("id_transaction_type");
             var categorySelect = document.getElementById("id_category");

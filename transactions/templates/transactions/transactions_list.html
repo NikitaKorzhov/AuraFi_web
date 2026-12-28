@@ -88,7 +88,7 @@
         <p class="muted">No transactions found.</p>
     {% endif %}
 
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
         (function () {
             var selectAll = document.getElementById("select-all");
             if (!selectAll) return;
