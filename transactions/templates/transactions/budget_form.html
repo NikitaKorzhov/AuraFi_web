@@ -32,7 +32,7 @@
         </p>
     {% endif %}
 
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
         (function () {
             var periodSelect = document.getElementById("id_period_type");
             var monthRow = document.getElementById("row-month");

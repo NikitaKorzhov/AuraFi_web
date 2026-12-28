@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ title|default:"AuraFi" }} — {{ project_name|default:"AuraFi" }}</title>
     {% load static %}
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
         /* Must run before first paint to avoid a light->dark flash; kept
            inline for that reason, everything else lives in static files. */
         (function () {

@@ -580,6 +580,53 @@ Then open (after logging in):
 - http://127.0.0.1:8000/app/transactions/?type=income — transactions filtered by type
 - http://127.0.0.1:8000/app/reports/ — expenses-by-category overview + totals
 
+## Production deployment (Homework 49)
+
+1. Copy `.env.example` to `.env` and fill in real values —
+   `DJANGO_SECRET_KEY`, `DJANGO_DEBUG=False`, `DJANGO_ALLOWED_HOSTS`
+   (see `.env.example` for the full list; security-hardening flags
+   like `SECURE_HSTS_SECONDS` are covered in `docs/security_report.md`,
+   Homework 48).
+2. Collect static files:
+   ```bash
+   python manage.py collectstatic --noinput
+   ```
+3. Check production readiness:
+   ```bash
+   python manage.py check --deploy
+   ```
+4. Run with Gunicorn (not `runserver` — see "Bonus: Nginx" below):
+   ```bash
+   pip install gunicorn
+   gunicorn aurafi_web.wsgi:application
+   ```
+
+Real output from steps 3-4 above (`check --deploy` showing only the
+deliberately-deferred HSTS warning — see `docs/security_report.md` —
+and Gunicorn starting cleanly):
+
+![check --deploy and gunicorn startup output](docs/screenshots/check_deploy_and_gunicorn.png)
+
+### Bonus: Nginx
+
+1. **Роль Nginx у Django-проєкті.** Приймає HTTP(S)-з'єднання першим,
+   термінує TLS, роздає статику/медіа напряму з диска і проксує решту
+   запитів (динамічні сторінки, API) на Gunicorn по localhost/unix-сокету.
+2. **Reverse Proxy.** Сервер, що приймає запити від клієнтів від імені
+   застосунку й передає їх далі внутрішньому серверу (тут — Gunicorn),
+   повертаючи відповідь так, ніби сам її згенерував. Клієнт бачить лише
+   Nginx, не бекенд напряму.
+3. **Чому статику віддає Nginx, а не Django.** Nginx написаний для
+   швидкої роздачі файлів з диска (sendfile, кешування, стиснення);
+   Django (через WSGI/Gunicorn) для кожного запиту на статичний файл
+   витрачав би процес Python-воркера, яких і так обмежена кількість —
+   марнування ресурсів на роботу, яку Nginx робить на порядок швидше.
+4. **Чому `runserver` не для Production.** Це однопотоковий
+   dev-сервер Django без обробки конкурентних з'єднань, SSL,
+   стиснення чи стійкості до збоїв — Django сам прямо попереджає
+   про це у власній документації. Gunicorn (за Nginx) — кілька
+   worker-процесів, graceful restart, саме для production-навантаження.
+
 ## Project layout
 
 ```text
