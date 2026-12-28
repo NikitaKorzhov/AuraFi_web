@@ -1,0 +1,501 @@
+{
+  "info": {
+    "name": "AuraFi API — Transactions & Budgets (Homework 47)",
+    "description": "Covers the Homework 47 Postman checklist for the Expense & Budget Tracker track: obtaining a JWT token pair, full CRUD on /api/v2/transactions/ and /api/v2/budgets/, the 404-on-someone-else's-object check, and refreshing a JWT. Each request that returns a token or id stores it into a collection variable via its Tests script, so the whole collection can be run top-to-bottom (Runner) without manual copy-pasting.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8000"
+    },
+    {
+      "key": "username",
+      "value": "devtester"
+    },
+    {
+      "key": "password",
+      "value": "devtester123"
+    },
+    {
+      "key": "access_token",
+      "value": ""
+    },
+    {
+      "key": "refresh_token",
+      "value": ""
+    },
+    {
+      "key": "transaction_id",
+      "value": ""
+    },
+    {
+      "key": "category_id",
+      "value": ""
+    },
+    {
+      "key": "other_transaction_id",
+      "value": "",
+      "description": "Set this manually to a transaction id that belongs to a DIFFERENT user, to exercise the 404-on-someone-else's-object request below."
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Auth — Obtain JWT token pair",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{base_url}}/api/token/",
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "username",
+              "value": "{{username}}"
+            },
+            {
+              "key": "password",
+              "value": "{{password}}"
+            }
+          ]
+        },
+        "description": "Homework 47 Base req. #1/#2 — JWT, kept alongside the existing DRF Token login (/api/auth/login/) used by the Android app. Returns {access, refresh}."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    const data = pm.response.json();",
+              "    pm.collectionVariables.set('access_token', data.access);",
+              "    pm.collectionVariables.set('refresh_token', data.refresh);",
+              "    pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "    pm.test('response has access and refresh', () => {",
+              "        pm.expect(data).to.have.property('access');",
+              "        pm.expect(data).to.have.property('refresh');",
+              "    });",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Categories — list (for a category_id to use below)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/v2/categories/",
+        "description": "Global catalog, not user-scoped — any authenticated user sees the same list."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    const data = pm.response.json();",
+              "    if (Array.isArray(data) && data.length > 0) {",
+              "        pm.collectionVariables.set('category_id', data[0].id);",
+              "    }",
+              "    pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Transactions — list mine",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/v2/transactions/",
+        "description": "Only the authenticated user's own transactions — see get_queryset() scoping."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Transactions — create an expense",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/v2/transactions/",
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "transaction_type",
+              "value": "expense"
+            },
+            {
+              "key": "amount",
+              "value": "42.50"
+            },
+            {
+              "key": "date",
+              "value": "2026-12-18"
+            },
+            {
+              "key": "category",
+              "value": "{{category_id}}"
+            },
+            {
+              "key": "description",
+              "value": "Postman test expense"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    const data = pm.response.json();",
+              "    pm.collectionVariables.set('transaction_id', data.id);",
+              "    pm.test('status is 201', () => pm.response.to.have.status(201));",
+              "    pm.test('user is not client-settable', () => pm.expect(data).to.not.have.property('user'));",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Transactions — create an income",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/v2/transactions/",
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "transaction_type",
+              "value": "income"
+            },
+            {
+              "key": "amount",
+              "value": "1000.00"
+            },
+            {
+              "key": "date",
+              "value": "2026-12-18"
+            },
+            {
+              "key": "description",
+              "value": "Postman test income"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    pm.test('status is 201', () => pm.response.to.have.status(201));",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Transactions — retrieve one",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/v2/transactions/{{transaction_id}}/"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. Transactions — partial update (PATCH)",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/api/v2/transactions/{{transaction_id}}/",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"amount\": \"99.99\"}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "    pm.test('amount updated', () => pm.expect(pm.response.json().amount).to.eql('99.99'));",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "8. Transactions — custom action: categorize",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/v2/transactions/{{transaction_id}}/categorize/",
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "category",
+              "value": "{{category_id}}"
+            }
+          ]
+        },
+        "description": "Homework 46/47 custom @action — sets a transaction's category directly, with its own category-type-mismatch validation."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "9. Transactions — custom action: monthly report",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/v2/transactions/monthly-report/?month=12&year=2026",
+        "description": "Homework 47 Advanced — income/expense/balance totals for one month."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "    pm.test('has income/expense/balance', () => {",
+              "        const data = pm.response.json();",
+              "        pm.expect(data).to.have.property('income');",
+              "        pm.expect(data).to.have.property('expense');",
+              "        pm.expect(data).to.have.property('balance');",
+              "    });",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "10. Transactions — filter by type (?transaction_type=expense)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/v2/transactions/?transaction_type=expense",
+        "description": "Homework 46/47 — DjangoFilterBackend."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "11. Transactions — access someone else's object (expect 404)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/v2/transactions/{{other_transaction_id}}/",
+        "description": "Set the collection variable other_transaction_id to a transaction belonging to a DIFFERENT user before running this. get_queryset() scoping (and, if that's ever bypassed, IsOwner's has_object_permission()) means a non-owner never sees this object — 404, not the object's data."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    pm.test('status is 404 for a non-owned object', () => pm.response.to.have.status(404));",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "12. Transactions — delete mine",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/v2/transactions/{{transaction_id}}/"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    pm.test('status is 204', () => pm.response.to.have.status(204));",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "13. Budgets — list mine",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/v2/budgets/"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "})();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "14. Auth — refresh the JWT access token",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{base_url}}/api/token/refresh/",
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "refresh",
+              "value": "{{refresh_token}}"
+            }
+          ]
+        },
+        "description": "Default access token lifetime is 5 minutes — this is how a client keeps using the API after it expires, without logging in again."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "(function () {",
+              "    const data = pm.response.json();",
+              "    pm.collectionVariables.set('access_token', data.access);",
+              "    pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "    pm.test('response has a new access token', () => pm.expect(data).to.have.property('access'));",
+              "})();"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

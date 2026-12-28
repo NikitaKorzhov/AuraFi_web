@@ -32,7 +32,7 @@
     </table>
 </div>
 
-<script>
+<script nonce="{{ request.csp_nonce }}">
 (function () {
     var tbody = document.querySelector("#pushes-table tbody");
     var url = "{% url 'transactions:bank_pushes_data' %}";
