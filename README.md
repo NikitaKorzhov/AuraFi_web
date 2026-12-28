@@ -173,6 +173,26 @@ comprehensions) is a CRUD change that belongs to lesson 41, not lesson 40's
 new models are reachable right now; create a superuser
 (`python manage.py createsuperuser`) to use it.
 
+## Authentication — three mechanisms, each for a different client
+
+This project ended up with three separate ways to authenticate, added
+across different homeworks for different reasons. This isn't
+accidental duplication — each exists for a distinct audience — but
+it's worth being explicit about which to use where:
+
+| Mechanism | Where | Who it's for |
+|---|---|---|
+| Django sessions (cookie) | `/app/...`, `/admin/` | A human in a browser — the standard, correct choice for a server-rendered site (and what Homework 48's CSRF/session-cookie security settings assume). |
+| DRF Token (`POST /api/auth/login/`) | `/api/...` | Legacy — the Android app (Homework 45) already depends on it in production. Kept so that client keeps working unchanged. |
+| JWT (`POST /api/token/`) | `/api/...` | Homework 47's explicit Base requirement for this project track ("Expense & Budget Tracker" → *"Встановити JWT (рекомендовано для фінансових даних)"*). Recommended for any new API integration. |
+
+Every `/api/` endpoint accepts **either** Token or JWT — they're not
+mutually exclusive on the same resource (`TOKEN_OR_JWT_AUTH` in
+`transactions/api_views.py` tries Token first, then JWT). The two
+login endpoints exist side by side rather than one replacing the
+other specifically to avoid breaking the Android app while still
+meeting Homework 47's requirement.
+
 ## Homework 45 — REST API (Django REST Framework)
 
 Branch `real-time-transactions` adds a token-authenticated REST API
@@ -306,13 +326,25 @@ same module as Homework 45's routes — not a separate `api/urls.py`):
 | Method & path | Notes |
 |---|---|
 | `GET/POST /api/v2/transactions/` | list (own only) / create |
-| `GET/PUT/PATCH/DELETE /api/v2/transactions/{id}/` | 404 on someone else's |
+| `GET/PUT/PATCH/DELETE /api/v2/transactions/{id}/` | 404 on someone else's (`get_queryset()`); `403` if ever reached with that filter bypassed (`IsOwner`, Homework 47) |
 | `POST /api/v2/transactions/{id}/categorize/` | custom `@action` — see below |
+| `GET /api/v2/transactions/monthly-report/` | custom `@action` — see below |
 | `GET/POST /api/v2/categories/` | list (global) / create |
 | `GET/PUT/PATCH/DELETE /api/v2/categories/{id}/` | |
 | `GET/POST /api/v2/budgets/` | list (own only) / create |
-| `GET/PUT/PATCH/DELETE /api/v2/budgets/{id}/` | 404 on someone else's |
+| `GET/PUT/PATCH/DELETE /api/v2/budgets/{id}/` | 404 on someone else's; same `IsOwner` guard as Transaction |
 | `GET /api/v2/budgets/{id}/status/` | custom `@action` — see below |
+
+### Permissions
+
+`Transaction`/`Budget` use two independent ownership checks, not one:
+`get_queryset()` scopes the list/lookup itself to `request.user` (a
+non-owner's object is never even visible — the normal-flow result is
+`404`), and `IsOwner` (`transactions/permissions.py`, Homework 47's
+"custom permission for the owner" requirement) checks
+`obj.user == request.user` as a second, independent DRF-level gate on
+top of that. `Category` has neither — it's a global catalog, like
+`TrustedBank`.
 
 ### Example requests
 
@@ -346,11 +378,19 @@ curl -s -X POST http://127.0.0.1:8000/api/v2/transactions/1/categorize/ \
 # Budget.get_spent()/get_remaining()/is_exceeded(), exposed over the API
 curl -s http://127.0.0.1:8000/api/v2/budgets/1/status/ -H "Authorization: Token $TOKEN"
 # -> {"spent": 42.5, "remaining": 57.5, "is_exceeded": false}
+
+# Income/expense/balance for one month (Homework 47 Advanced) — year optional, defaults to current
+curl -s "http://127.0.0.1:8000/api/v2/transactions/monthly-report/?month=12&year=2026" -H "Authorization: Token $TOKEN"
+# -> {"income": 1000.0, "expense": 300.0, "balance": 700.0}
 ```
 
 ### Filtering
 
-`TransactionViewSet.get_queryset()` supports two query params:
+`TransactionViewSet` supports two query params, declared via
+`DjangoFilterBackend`/`filterset_fields` (Homework 47) rather than
+hand-rolled in `get_queryset()` — same behavior, but now also
+documented as real, typed parameters in `/api/docs/` (Swagger),
+including `transaction_type`'s `income`/`expense` enum:
 
 ```bash
 curl -s "http://127.0.0.1:8000/api/v2/transactions/?transaction_type=expense" -H "Authorization: Token $TOKEN"
@@ -374,6 +414,87 @@ which needed manual `@extend_schema` on every method.
 
 Automated tests: `CategoryViewSetTests`, `TransactionViewSetTests`,
 `BudgetViewSetTests` in `transactions/tests.py`.
+
+## Homework 47 — JWT authentication (added alongside Token auth)
+
+Branch `api-auth` (off `crud-api-viewsets`) adds JWT as a **second**,
+independent way to authenticate against the same API — the existing
+`/api/auth/login/` (DRF Token, Homework 45) is untouched, and the
+Android app's `Authorization: Token <token>` contract keeps working
+exactly as before. Every API view now accepts either header; DRF
+tries `TokenAuthentication` first, then `JWTAuthentication`.
+
+**Why JWT at all, given Token already worked:** Homework 47's Project
+2 track ("Expense & Budget Tracker" — this project) explicitly lists
+JWT as Base requirement #1, not an optional alternative: *"Встановити
+JWT (рекомендовано для фінансових даних)"*. The homework's own
+example sets `DEFAULT_AUTHENTICATION_CLASSES` to JWT alone, which
+would mean dropping Token — but that would break the real Android
+app in production for zero benefit. Keeping both (see "Authentication"
+section above) satisfies the requirement without that cost.
+
+```bash
+# Obtain a token pair
+curl -s -X POST http://127.0.0.1:8000/api/token/ -d "username=devtester&password=devtester123"
+# -> {"access": "...", "refresh": "..."}
+
+# Use the access token anywhere a DRF Token would work — old or new endpoints alike
+curl -s http://127.0.0.1:8000/api/v2/transactions/ -H "Authorization: Bearer <access>"
+curl -s http://127.0.0.1:8000/api/pushes/ -H "Authorization: Bearer <access>"
+
+# Refresh when the access token expires (default lifetime: 5 minutes)
+curl -s -X POST http://127.0.0.1:8000/api/token/refresh/ -d "refresh=<refresh>"
+```
+
+Automated tests: `JWTAuthTests` in `transactions/tests.py` — covers
+obtaining a token pair, refreshing, rejecting bad credentials/invalid
+refresh tokens, and two explicit regression guards proving the old
+`Authorization: Token ...` flow is unaffected.
+
+### Running tests with pytest
+
+All of this project's tests are `django.test.TestCase` classes run
+via `manage.py test` — `pytest-django` runs that same code directly,
+no rewrite needed:
+
+```bash
+pip install -r requirements.txt   # pulls in pytest + pytest-django
+pytest -v                          # the whole suite
+pytest -v transactions/tests.py::JWTAuthTests   # just one class
+```
+
+`pytest.ini` is the only new file this needs — it points pytest at
+`aurafi_web.settings`, the same settings module `manage.py` already
+uses.
+
+### Postman collection
+
+`postman_collection_transactions.json` (repo root) — 14 requests
+covering Homework 47's Postman checklist: obtaining a JWT pair,
+listing/creating/retrieving/updating/deleting transactions, the
+`categorize`/`monthly-report`/filter-by-type examples, the
+404-on-someone-else's-object check, listing budgets, and refreshing
+the JWT access token. Every request that returns a token or id saves
+it into a collection variable in its own Tests script, so the whole
+collection runs top-to-bottom (Postman's Runner, or `newman run
+postman_collection_transactions.json`) without manually copying
+values between requests — only set the `other_transaction_id`
+collection variable by hand first (to a transaction that belongs to a
+different user) to exercise the 404 check. Import it in Postman via
+**File → Import**.
+
+### CI — GitHub Actions
+
+`.github/workflows/tests.yml` runs the full test suite on every push
+and pull request, against a real Postgres 16 service container (not
+SQLite — production runs on Postgres, and SQLite doesn't enforce
+column length the way Postgres does, which has caught a real bug in
+this project before). Verified locally before committing: the same
+`pip install -r requirements.txt` + `python manage.py test` steps,
+run inside a `python:3.11` container wired to a real `postgres:16`
+container over a Docker network, all 262 tests passing; the workflow
+file itself validated with `actionlint` (GitHub's own linter), 0
+errors.
 
 ## Setup
 

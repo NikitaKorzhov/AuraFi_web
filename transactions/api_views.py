@@ -5,6 +5,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import filters, serializers as drf_serializers
 from rest_framework import status, viewsets
@@ -15,8 +16,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from .models import BankPush, Budget, Category, DevicePing, DevicePingLog, Transaction, TrustedBank
+from .permissions import IsOwner
 from .push_parsing import try_convert_to_transaction
 from .serializers import (
     BankPushSerializer,
@@ -26,6 +29,14 @@ from .serializers import (
     TransactionSerializer,
     TrustedBankSerializer,
 )
+
+# ДЗ 47: JWT accepted everywhere Token auth already is — added to this
+# shared list (TokenAuthentication stays first) rather than relying on
+# DRF's DEFAULT_AUTHENTICATION_CLASSES, because every view below
+# already sets authentication_classes explicitly; DRF only falls back
+# to the global default when a view defines none at all, so changing
+# only settings.py would silently do nothing here.
+TOKEN_OR_JWT_AUTH = [TokenAuthentication, JWTAuthentication]
 
 
 class LoginRateThrottle(AnonRateThrottle):
@@ -49,7 +60,10 @@ class _TokenResponseSerializer(drf_serializers.Serializer):
         # sets serializer_class = AuthTokenSerializer (username/password),
         # which drf-spectacular introspects on its own.
         responses=_TokenResponseSerializer,
-        description="Obtain an auth token for the phone app. Rate-limited to 5/min per IP.",
+        description="Obtain an auth token for the phone app. Rate-limited to 5/min per IP. "
+                     "Legacy — kept because the Android app already depends on it in "
+                     "production (Homework 45); new integrations should prefer "
+                     "POST /api/token/ (JWT, Homework 47) instead.",
     )
 )
 class ThrottledObtainAuthToken(ObtainAuthToken):
@@ -69,7 +83,7 @@ class DevicePingAPIView(APIView):
     settings.PUSH_PING_INTERVAL_SECONDS) to prove it's still forwarding
     pushes."""
 
-    authentication_classes = [TokenAuthentication]
+    authentication_classes = TOKEN_OR_JWT_AUTH
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
@@ -120,7 +134,7 @@ def _is_untrusted_source(app_package):
 
 
 class BankPushListCreateAPIView(APIView):
-    authentication_classes = [TokenAuthentication]
+    authentication_classes = TOKEN_OR_JWT_AUTH
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
@@ -196,7 +210,7 @@ class TrustedBankListAPIView(APIView):
     """Read-only for the phone — the list itself is managed in the web UI
     (commit 7), not through this API."""
 
-    authentication_classes = [TokenAuthentication]
+    authentication_classes = TOKEN_OR_JWT_AUTH
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
@@ -216,7 +230,7 @@ class StatisticsAPIView(APIView):
     global) since every model here already is: a shared global count
     would leak how much every other user of this app is spending."""
 
-    authentication_classes = [TokenAuthentication]
+    authentication_classes = TOKEN_OR_JWT_AUTH
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
@@ -254,39 +268,41 @@ class CategoryViewSet(viewsets.ModelViewSet):
 
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
-    authentication_classes = [TokenAuthentication]
+    authentication_classes = TOKEN_OR_JWT_AUTH
     permission_classes = [IsAuthenticated]
 
 
 class TransactionViewSet(viewsets.ModelViewSet):
-    authentication_classes = [TokenAuthentication]
-    permission_classes = [IsAuthenticated]
+    authentication_classes = TOKEN_OR_JWT_AUTH
+    # ДЗ47: IsOwner is the explicit "custom owner permission" the
+    # rubric asks for, on top of (not instead of) get_queryset()'s
+    # scoping below — see IsOwner's own docstring for why both stay.
+    permission_classes = [IsAuthenticated, IsOwner]
     serializer_class = TransactionSerializer
     # Only here for drf-spectacular's schema introspection (pk field
     # type) — get_queryset() below is what every real request actually
     # uses, and always scoped to request.user.
     queryset = Transaction.objects.all()
 
-    # ДЗ 46, бонус: сортування (?ordering=amount / ?ordering=-amount)
-    # і пошук (?search=<текст>) готовими засобами DRF, на додачу до
-    # ручної фільтрації нижче. Без query-параметра queryset лишається
-    # у своєму природному порядку (Transaction.Meta.ordering).
-    filter_backends = [filters.OrderingFilter, filters.SearchFilter]
+    # ДЗ 47: DjangoFilterBackend replaces the hand-written
+    # get_queryset() filtering ДЗ 46 had (?transaction_type=,
+    # ?category=) — same two query params, same behavior, but
+    # declared instead of hand-rolled. Two wins that manual filtering
+    # in get_queryset() couldn't give for free: (1) drf-spectacular
+    # can only see filter params it can introspect from a backend's
+    # declared fields, not from a bare request.query_params.get(...)
+    # call, so these now actually show up as documented query params
+    # in Swagger; (2) one less place to keep two filtering mechanisms
+    # for the same fields in sync. OrderingFilter/SearchFilter (ДЗ 46
+    # bonus) stay as they were — DjangoFilterBackend only replaces the
+    # exact-match filtering, not sorting/search.
+    filter_backends = [DjangoFilterBackend, filters.OrderingFilter, filters.SearchFilter]
+    filterset_fields = ["transaction_type", "category"]
     ordering_fields = ["date", "amount"]
     search_fields = ["description"]
 
     def get_queryset(self):
-        # ДЗ 46, завдання 5 (фільтрація через get_queryset()):
-        #   GET /api/v2/transactions/?transaction_type=expense
-        #   GET /api/v2/transactions/?category=3
-        queryset = Transaction.objects.filter(user=self.request.user).select_related("category")
-        transaction_type = self.request.query_params.get("transaction_type")
-        if transaction_type in ("income", "expense"):
-            queryset = queryset.filter(transaction_type=transaction_type)
-        category_id = self.request.query_params.get("category")
-        if category_id:
-            queryset = queryset.filter(category_id=category_id)
-        return queryset
+        return Transaction.objects.filter(user=self.request.user).select_related("category")
 
     def perform_create(self, serializer):
         # ДЗ 46, завдання 6: user comes only from the authenticated
@@ -314,10 +330,37 @@ class TransactionViewSet(viewsets.ModelViewSet):
         transaction_obj.save(update_fields=["category"])
         return Response(TransactionSerializer(transaction_obj).data)
 
+    @action(detail=False, methods=["get"], url_path="monthly-report")
+    def monthly_report(self, request):
+        """ДЗ 47 (Проєкт 2, Advanced): income/expense/balance totals
+        for one month, over the API. GET
+        /api/v2/transactions/monthly-report/?month=12&year=2026
+        (year optional, defaults to the current year). Not new
+        business logic — Transaction.get_monthly_stats() already
+        backs both the web report (/app/reports/<month>/, Homework
+        38/39) and this; a third copy of the same query here would
+        just be a third place to fix the same bug in."""
+        month_param = request.query_params.get("month")
+        if not month_param:
+            return Response({"month": "Required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        year_param = request.query_params.get("year", timezone.now().year)
+        try:
+            month = int(month_param)
+            year = int(year_param)
+        except (TypeError, ValueError):
+            return Response({"month": "Must be a number between 1 and 12."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not 1 <= month <= 12:
+            return Response({"month": "Must be between 1 and 12."}, status=status.HTTP_400_BAD_REQUEST)
+
+        stats = Transaction.get_monthly_stats(request.user, month, year)
+        return Response(stats)
+
 
 class BudgetViewSet(viewsets.ModelViewSet):
-    authentication_classes = [TokenAuthentication]
-    permission_classes = [IsAuthenticated]
+    authentication_classes = TOKEN_OR_JWT_AUTH
+    permission_classes = [IsAuthenticated, IsOwner]
     serializer_class = BudgetSerializer
     queryset = Budget.objects.all()  # schema introspection only, see TransactionViewSet
 

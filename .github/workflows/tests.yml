@@ -1,0 +1,49 @@
+name: Tests
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      # Real Postgres, not SQLite — settings.py switches to Postgres
+      # in production whenever DB_NAME is set, and a Postgres-specific
+      # bug (StringDataRightTruncation on an over-length CharField,
+      # found earlier in this project's history) would never show up
+      # against SQLite, which doesn't enforce column length at all.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: aurafi
+          POSTGRES_PASSWORD: aurafi
+          POSTGRES_DB: aurafi_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - run: pip install -r requirements.txt
+
+      - run: python manage.py test
+        env:
+          # Insecure on purpose — this is CI, never a real deployment.
+          # settings.py falls back to an equally-insecure default key
+          # if this is omitted, but setting it explicitly here
+          # documents that it's deliberate, not an oversight.
+          DJANGO_SECRET_KEY: test-secret-key-not-for-production
+          DB_NAME: aurafi_test
+          DB_USER: aurafi
+          DB_PASSWORD: aurafi
+          DB_HOST: localhost
+          DB_PORT: 5432
