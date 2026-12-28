@@ -270,6 +270,13 @@ STATIC_URL = 'static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
+# Media files (user uploads). No model uses ImageField/FileField yet, so
+# nothing is served through MEDIA_URL today — this just satisfies the
+# production checklist ahead of the first upload feature, which is when
+# urls.py would actually need to serve it.
+MEDIA_URL = 'media/'
+MEDIA_ROOT = BASE_DIR / 'media'
+
 # Default primary key field type
 # https://docs.djangoproject.com/en/4.2/ref/settings/#default-auto-field
 
